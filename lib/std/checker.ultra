@@ -766,6 +766,20 @@ fn __chk_tokenize_slice (ch:UltraChecker, start_off, end_off) effects(read,write
   end
   ch.tok_pos = 0
   ch.tok_end = ch.tok_off.len
+  // `enum Tree<T>`: the names in `<..>` stand for types, which a model does not need.
+  if ch.tok_end > 4 && (__chk_tok_eq ch 0 "enum" 4) != 0 && (__chk_tok_eq ch 2 "<" 1) != 0
+    z = 3
+    while z < ch.tok_end && (__chk_tok_eq ch z ">" 1) == 0; z += 1; end
+    n = 2
+    for t in (z + 1)..ch.tok_end
+      vec_set ch.tok_off n (vec_get ch.tok_off t)
+      vec_set ch.tok_len n (vec_get ch.tok_len t)
+      vec_set ch.tok_kind n (vec_get ch.tok_kind t)
+      vec_set ch.tok_val n (vec_get ch.tok_val t)
+      n += 1
+    end
+    ch.tok_end = n
+  end
   return ch.tok_end
 
 // ---- SSA op emitter & column resolver ----

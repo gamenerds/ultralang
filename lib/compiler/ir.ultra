@@ -163,13 +163,31 @@ struct __UComp
   str_len: i64
   str_count: i64
   intern_strs: i64
-  struct_map: i64
+  struct_map: map
   struct_size: vec
-  field_map: i64
+  field_map: map
   struct_count: i64
   struct_field_lo: vec  // per struct: its first field in the sfield vectors
   struct_laid: vec      // per struct: 1 when its layout is known, 2 while it is being worked out
   enum_laid: vec
+  // Type parameters. A generic is a struct or enum with parameters; an instance is one use of it, like `Pair<i64, str>`.
+  hdr_params: vec       // the names in `<A, B>` of the header that was tokenized last: address and length of each
+  gen_names: bytes
+  gen_off: vec
+  gen_len: vec
+  gen_lo: vec           // per generic: its first name in gen_off, and the number of its names
+  gen_cnt: vec
+  struct_gen: vec       // per struct or enum: 0, or g + 1 for generic g, or -1 - i for instance i
+  enum_gen: vec
+  inst_base: vec        // per instance: the kind of its generic, its first argument in inst_args, and how deep its types nest
+  inst_lo: vec
+  inst_deep: vec
+  inst_args: vec
+  inst_map: map         // "<kind of the generic>,<argument kinds>" -> kind of the instance
+  scope_gen: i64        // the generic whose names stand for kinds now, g + 1, or 0
+  scope_args: i64       // where the kinds start in inst_args, or -1: every name is an i64
+  lay_late: i64         // 1 while types are still being declared: an instance gets its layout when they all are
+  decl_open: i64        // 1 while the fields or cases of a type are being recorded
   tbuf: i64
   toff: ptr i64
   tlen: ptr i64
@@ -277,7 +295,7 @@ struct __UComp
   tbaa_global_unsafe: i64
   tx_status: i64
   tx_fid: i64
-  field_kind: i64
+  field_kind: map
   proto_map: i64
   proto_names: i64
   proto_name_off: i64
@@ -308,10 +326,10 @@ struct __UComp
   sconst_f64: i64      // names of constants and constant tables that hold f64 values
   ct_float: i64        // the constant expression being evaluated is an f64
   tab_float: i64       // the constant table being read holds f64 values
-  enum_map: i64
-  enum_names: i64
-  enum_name_off: i64
-  enum_name_len: i64
+  enum_map: map
+  enum_names: bytes
+  enum_name_off: vec
+  enum_name_len: vec
   enum_var_off: vec
   enum_var_cnt: vec
   enum_count: i64
@@ -319,21 +337,21 @@ struct __UComp
   enum_size: vec
   enum_align: vec
   enum_max_arity: vec
-  enum_niche_kind: i64
-  evar_map: i64
-  evar_names: i64
-  evar_name_off: i64
-  evar_name_len: i64
-  evar_vals: i64
-  evar_f_off: i64
-  evar_f_cnt: i64
+  enum_niche_kind: vec
+  evar_map: map
+  evar_names: bytes
+  evar_name_off: vec
+  evar_name_len: vec
+  evar_vals: vec
+  evar_f_off: vec
+  evar_f_cnt: vec
   evar_count: i64
-  efield_names: i64
-  efield_name_off: i64
-  efield_name_len: i64
-  efield_ty_off: i64
-  efield_ty_len: i64
-  efield_kind: i64
+  efield_names: bytes
+  efield_name_off: vec
+  efield_name_len: vec
+  efield_ty_off: vec
+  efield_ty_len: vec
+  efield_kind: vec
   efield_line: vec
   efield_mod: vec
   efield_count: i64
@@ -373,35 +391,35 @@ struct __UComp
   fn_is_pure: i64
   cf_fj_pc: i64
   cf_fj_dep: i64
-  struct_names: i64
-  struct_name_off: i64
-  struct_name_len: i64
-  struct_is_repr_c: i64
+  struct_names: bytes
+  struct_name_off: vec
+  struct_name_len: vec
+  struct_is_repr_c: vec
   struct_align: vec
-  struct_req_align: i64
-  struct_req_size: i64
-  struct_flags: i64
-  field_width: i64
-  field_bit_info: i64
-  field_is_volatile: i64
-  sfield_names: i64
-  sfield_name_off: i64
-  sfield_name_len: i64
-  sfield_ty_off: i64
-  sfield_ty_len: i64
-  sfield_req_align: i64
-  sfield_req_off: i64
-  sfield_bit_w: i64
-  sfield_bit_off: i64
-  sfield_is_volatile: i64
-  sfield_off: i64
-  sfield_size: i64
-  sfield_align: i64
-  sfield_line: i64
-  sfield_mod: i64
+  struct_req_align: vec
+  struct_req_size: vec
+  struct_flags: vec
+  field_width: map
+  field_bit_info: map
+  field_is_volatile: map
+  sfield_names: bytes
+  sfield_name_off: vec
+  sfield_name_len: vec
+  sfield_ty_off: vec
+  sfield_ty_len: vec
+  sfield_req_align: vec
+  sfield_req_off: vec
+  sfield_bit_w: vec
+  sfield_bit_off: vec
+  sfield_is_volatile: vec
+  sfield_off: vec
+  sfield_size: vec
+  sfield_align: vec
+  sfield_line: vec
+  sfield_mod: vec
   sfield_count: i64
-  ty_elem_kind: i64
-  ty_key_kind: i64
+  ty_elem_kind: vec
+  ty_key_kind: vec
   ty_count: i64
   farr_elem_w: i64
   farr_len: i64
@@ -419,7 +437,7 @@ struct __UComp
   defer_cap_nest: i64
   defer_cap_buf: i64
   defer_cap_line: i64
-  struct_is_linear: i64
+  struct_is_linear: vec
   fn_param_consume: i64 // bit 0: consumed; bit 1: declared without a type
   fn_param_rng: vec     // per parameter: where its range starts in rng_vals, or -1
   rng_vals: i64         // lo and hi of each range
@@ -1492,8 +1510,7 @@ fn __u_word_token (c:__UComp, idx) effects(read,write,alloc)
   c.tkind[idx] = 5
   return 0
 
-// Number of type argument lists still open after n tokens: `Option<Vec<i64` has 2, so the `>>`
-// that follows closes both and is not a shift.
+// Number of type argument lists still open after n tokens: `Pair<Vec<i64` has 2, so the `>>` that follows closes both and is not a shift. A list starts with a `<` right behind a name with a capital letter.
 fn __u_open_type_args (c:__UComp, n) -> i64 effects(read)
   open = 0
   for i in 1..n
@@ -1502,7 +1519,8 @@ fn __u_open_type_args (c:__UComp, n) -> i64 effects(read)
     if ch == '>' && open > 0; open -= 1; continue; end
     if ch != '<' || c.tkind[i - 1] != 1; continue; end
     p = c.toff[i - 1]; l = c.tlen[i - 1]
-    if (l == 3 && ((mem_eq p "Vec" 3) != 0 || (mem_eq p "Map" 3) != 0)) || (l == 6 && ((mem_eq p "Option" 6) != 0 || (mem_eq p "Result" 6) != 0)) || (l == 7 && ((mem_eq p "vec_new" 7) != 0 || (mem_eq p "map_new" 7) != 0)); open += 1; end
+    first = ptr_cast(u8, p)[0]
+    if c.tadj[i] != 0 && ((first >= 'A' && first <= 'Z') || (l == 7 && ((mem_eq p "vec_new" 7) != 0 || (mem_eq p "map_new" 7) != 0))); open += 1; end
   end
   return open
 
@@ -1604,7 +1622,38 @@ fn __u_reg_type_fn (c:__UComp, fid) -> i64 effects(read,write,alloc,trap)
   map_set_i64 c.type_fns (bytes_as_ptr key) key.len fid
   return k
 
+// Takes `<A, B>` out of the tokens of a header like `struct Pair<A, B> (a:A, b:B)` and keeps the names in c.hdr_params. The code that reads headers finds `struct Pair (a:A, b:B)`.
+fn __u_cut_type_params (c:__UComp) effects(read,write,alloc)
+  i = 2
+  if (__u_tok_eq c 0 "struct" 6) != 0
+    i = if c.tkind[1] == 3 then (__u_find_matching c 1 c.tcnt 3 4) + 1 else 1 end
+    if i == 0; return 0; end
+    while i < c.tcnt && c.tkind[i] == 1; i += 1; end
+  elif (__u_tok_eq c 0 "enum" 4) == 0; return 0
+  end
+  if i >= c.tcnt || c.tkind[i - 1] != 1 || (__u_tok_eq c i "<" 1) == 0; return 0; end
+  j = i
+  while (__u_tok_eq c j ">" 1) == 0
+    j += 1
+    ch = if j + 1 < c.tcnt && c.tkind[j] == 1 then ptr_cast(u8, c.toff[j])[0] else 0 end
+    if ch < 'A' || ch > 'Z' || ((__u_tok_eq c (j + 1) "," 1) == 0 && (__u_tok_eq c (j + 1) ">" 1) == 0); return __u_fail c "type parameters are names that start with a capital letter: Pair<A, B>"; end
+    for k in 0..(c.hdr_params.len / 2)
+      if c.hdr_params[k * 2 + 1] == c.tlen[j] && (mem_eq c.hdr_params[k * 2] c.toff[j] c.tlen[j]) != 0; return __u_fail c "two type parameters have the same name"; end
+    end
+    vec_push c.hdr_params c.toff[j]
+    vec_push c.hdr_params c.tlen[j]
+    j += 1
+  end
+  n = c.tcnt - j - 1
+  for k in 0..n
+    a = i + k; b = j + 1 + k
+    c.toff[a] = c.toff[b]; c.tlen[a] = c.tlen[b]; c.tkind[a] = c.tkind[b]; c.tval[a] = c.tval[b]; c.tadj[a] = c.tadj[b]
+  end
+  c.tcnt = i + n
+  return 1
+
 fn __u_tokenize (c:__UComp, p, n) effects(read,write,alloc)
+  if c.hdr_params.len != 0; vec_clear c.hdr_params; end
   _p_u8 = ptr_cast(u8, p)
   tcap = c.tbuf
   to = c.toff
@@ -1973,6 +2022,7 @@ fn __u_tokenize (c:__UComp, p, n) effects(read,write,alloc)
   end
   c.tcnt = tcnt
   c.tok_adj_next = adj
+  if tcnt > 4 && tk[0] == 1 && (tl[0] == 4 || tl[0] == 6); __u_cut_type_params c; end
   return 1
 
 fn __u_infix_info (c:__UComp, idx) effects(read)
@@ -3775,10 +3825,303 @@ fn __u_parse_ptr_elem_tok (c:__UComp, et_p) effects(read,write,alloc)
   if sid >= 0; return 100 + sid; end
   return 0
 
+// ---- Type parameters (#131) ----
+// `struct Pair<A, B>` is a generic: no type itself, but every use like `Pair<i64, str>` is one, an instance. An instance is an ordinary struct or enum of the program. Its fields have the type texts that the generic declares, and while those are read, A and B stand for the kinds of the arguments. An i64 is kind 23 among them.
+
+// 0 for an ordinary struct or enum, g + 1 for generic g, -1 - i for instance i.
+fn __u_gen_of (c:__UComp, k) effects(read)
+  if (__u_is_struct_kind k) != 0; return c.struct_gen[k - 100]; end
+  return if k <= -1000 then c.enum_gen[-1000 - k] else 0 end
+
+// The generic that a type of kind k is an instance of, as a kind; for any other type, k.
+fn __u_base_kind (c:__UComp, k) effects(read)
+  g = __u_gen_of c k
+  return if g < 0 then c.inst_base[-1 - g] else k end
+
+// Makes a generic of the names in c.hdr_params. Returns its number + 1, or 0 when the header has none.
+fn __u_new_generic (c:__UComp) effects(read,write,alloc)
+  n = c.hdr_params.len / 2
+  if n == 0; return 0; end
+  vec_push c.gen_lo c.gen_off.len
+  vec_push c.gen_cnt n
+  for i in 0..n
+    vec_push c.gen_off c.gen_names.len
+    vec_push c.gen_len c.hdr_params[i * 2 + 1]
+    bytes_push c.gen_names c.hdr_params[i * 2] c.hdr_params[i * 2 + 1]
+  end
+  return c.gen_lo.len
+
+// The names in scope while the fields of a type are read: those of its generic, for gen as in __u_gen_of. The generic itself is read with i64 for every name, to report its mistakes even when nothing uses it.
+fn __u_enter_type (c:__UComp, gen) effects(read,write)
+  if gen < 0
+    base = __u_gen_of c c.inst_base[-1 - gen]
+    c.scope_args = c.inst_lo[-1 - gen]
+    c.scope_gen = base
+    return 0
+  end
+  c.scope_gen = gen
+  c.scope_args = -1
+  return 0
+
+// Which parameter of generic g (its number + 1) has the name at p, or -1.
+fn __u_param_index (c:__UComp, g, p, l) effects(read)
+  if g <= 0; return -1; end
+  lo = c.gen_lo[g - 1]
+  for i in 0..c.gen_cnt[g - 1]
+    if c.gen_len[lo + i] == l && (mem_eq ((bytes_as_ptr c.gen_names) + c.gen_off[lo + i]) p l) != 0; return i; end
+  end
+  return -1
+
+// The kind that the name at p stands for, or 0 when it is not a type parameter in scope.
+fn __u_param_type (c:__UComp, p, l) effects(read)
+  i = __u_param_index c c.scope_gen p l
+  if i < 0; return 0; end
+  return if c.scope_args < 0 then 23 else c.inst_args[c.scope_args + i] end
+
+// The token after the type that starts at token s: the first `,`, `=` or `>` outside its own brackets, or e.
+fn __u_type_stop (c:__UComp, s, e) effects(read)
+  open = 0
+  for i in s..e
+    k = c.tkind[i]
+    ch = if k == 5 && c.tlen[i] == 1 then ptr_cast(u8, c.toff[i])[0] else 0 end
+    if k == 3 || k == 6 || ch == '<'; open += 1
+    elif k == 4 || k == 7 || ch == '>'
+      if open == 0; return i; end
+      open -= 1
+    elif open == 0 && (ch == ',' || ch == '='); return i
+    end
+  end
+  return e
+
+// Appends the name of a generic with its parameters, `Pair<A, B>`.
+fn __u_append_generic (c:__UComp, out:bytes, base) effects(read,write,alloc)
+  __u_append_kind_name c out base
+  g = __u_gen_of c base
+  lo = c.gen_lo[g - 1]
+  for i in 0..c.gen_cnt[g - 1]
+    if i == 0; bytes_push_u8 out '<'; else; bytes_push out ", "; end
+    bytes_push out ((bytes_as_ptr c.gen_names) + c.gen_off[lo + i]) c.gen_len[lo + i]
+  end
+  bytes_push_u8 out '>'
+  return 0
+
+// Reads the arguments between `<` at token i and its `>` into args, as kinds. Returns the token after the `>`.
+fn __u_type_args (c:__UComp, i, e, args:vec) effects(read,write,alloc,trap)
+  while 1
+    s = i + 1
+    i = __u_type_stop c s e
+    last = if i < e then (__u_tok_eq c i ">" 1) else 0 end
+    if i == s || i >= e || (last == 0 && (__u_tok_eq c i "," 1) == 0); return __u_fail c "expected types and a `>`, as in Map<str, i64>"; end
+    vec_push args (__u_parse_part_type c s i)
+    if c.had_err != 0; return 0; end
+    if last != 0; return i + 1; end
+  end
+  return 0
+
+// How deep the types inside a type nest: 1 for Vec<i64>, 2 for Vec<Vec<i64>>.
+fn __u_kind_depth (c:__UComp, k) effects(read)
+  g = __u_gen_of c k
+  if g < 0; return c.inst_deep[-1 - g]; end
+  if k < 2000000 || k >= 7000000 || (k >= 4000000 && k < 5000000); return 0; end
+  i = k % 1000000
+  a = __u_kind_depth c c.ty_elem_kind[i]
+  b = if k >= 5000000 && k < 6000000 then __u_kind_depth c c.ty_key_kind[i] else 0 end
+  return 1 + (max a b)
+
+// The kind of `base`, a struct or enum whose name ends before token i, as it is used in the tokens up to e: `Node`, or an instance like `Pair<i64, str>`.
+fn __u_use_type (c:__UComp, base, i, e) effects(read,write,alloc,trap)
+  g = __u_gen_of c base
+  if g <= 0 && i >= e; return base; end
+  em = bytes_new 96
+  if i < e && (__u_tok_eq c i "<" 1) == 0
+    bytes_push em "unexpected '"
+    bytes_push em c.toff[i] c.tlen[i]
+    bytes_push em "' after the type "
+    __u_append_kind_name c em base
+    return __u_err_bytes c em
+  end
+  if g <= 0
+    __u_append_kind_name c em base
+    bytes_push em " has no type parameters"
+    return __u_err_bytes c em
+  end
+  args = vec_new 4
+  if i < e
+    i = __u_type_args c i e args
+    if c.had_err != 0; return 0; end
+    if i < e; return __u_fail c "unexpected text after the `>` of a type"; end
+  end
+  if args.len != c.gen_cnt[g - 1]
+    __u_append_generic c em base
+    bytes_push em " needs "
+    bytes_push_i64 em c.gen_cnt[g - 1]
+    if c.gen_cnt[g - 1] == 1; bytes_push em " type here, not "; else; bytes_push em " types here, not "; end
+    bytes_push_i64 em args.len
+    return __u_err_bytes c em
+  end
+  return if c.scope_gen > 0 && c.scope_args < 0 then base else __u_instance c base args end
+
+// The instance of the generic `base` for the kinds in args. Its first use adds it to the types of the program.
+fn __u_instance (c:__UComp, base, args:vec) effects(read,write,alloc,trap)
+  key = bytes_new 32
+  bytes_push_i64 key base
+  deep = 0
+  for i in 0..args.len
+    bytes_push_u8 key ','
+    bytes_push_i64 key args[i]
+    deep = max deep (__u_kind_depth c args[i])
+  end
+  k = map_get_i64 c.inst_map (bytes_as_ptr key) key.len 0
+  if k != 0; return k; end
+  if c.decl_open != 0; return __u_fail c "a type with type parameters can't be used in a number of a declaration"; end
+  if deep >= 16
+    em = bytes_new 96
+    __u_append_generic c em base
+    bytes_push em " contains itself with larger and larger types"
+    return __u_err_bytes c em
+  end
+  inst = c.inst_base.len
+  vec_push c.inst_base base
+  vec_push c.inst_lo c.inst_args.len
+  vec_push c.inst_deep (deep + 1)
+  name = bytes_new 48
+  __u_append_kind_name c name base
+  for i in 0..args.len
+    vec_push c.inst_args args[i]
+    if i == 0; bytes_push_u8 name '<'; else; bytes_push name ", "; end
+    __u_append_kind_name c name (if args[i] == 23 then 0 else args[i] end)
+  end
+  bytes_push_u8 name '>'
+  k = if base > 0 then __u_copy_struct c (base - 100) inst name else __u_copy_enum c (-1000 - base) inst name end
+  map_set_i64 c.inst_map (bytes_as_ptr key) key.len k
+  if c.lay_late == 0; __u_kind_layout c k 0; end
+  return k
+
+fn __u_copy_items (v:vec, lo, hi) effects(read,write,alloc)
+  for i in lo..hi; vec_push v v[i]; end
+  return 0
+
+fn __u_copy_struct (c:__UComp, sid, inst, name:bytes) effects(read,write,alloc)
+  new = c.struct_count
+  vec_push c.struct_name_off c.struct_names.len
+  vec_push c.struct_name_len name.len
+  bytes_push c.struct_names (bytes_as_ptr name) name.len
+  vec_push c.struct_size 8
+  vec_push c.struct_align 8
+  __u_copy_items c.struct_is_repr_c sid (sid + 1)
+  __u_copy_items c.struct_is_linear sid (sid + 1)
+  __u_copy_items c.struct_req_align sid (sid + 1)
+  __u_copy_items c.struct_req_size sid (sid + 1)
+  __u_copy_items c.struct_flags sid (sid + 1)
+  vec_push c.struct_field_lo c.sfield_count
+  vec_push c.struct_laid 0
+  vec_push c.struct_gen (-1 - inst)
+  c.struct_count = new + 1
+  lo = c.struct_field_lo[sid]; hi = c.struct_field_lo[sid + 1]
+  __u_copy_items c.sfield_name_off lo hi
+  __u_copy_items c.sfield_name_len lo hi
+  __u_copy_items c.sfield_ty_off lo hi
+  __u_copy_items c.sfield_ty_len lo hi
+  __u_copy_items c.sfield_req_align lo hi
+  __u_copy_items c.sfield_req_off lo hi
+  __u_copy_items c.sfield_bit_w lo hi
+  __u_copy_items c.sfield_bit_off lo hi
+  __u_copy_items c.sfield_is_volatile lo hi
+  __u_copy_items c.sfield_off lo hi
+  __u_copy_items c.sfield_size lo hi
+  __u_copy_items c.sfield_align lo hi
+  __u_copy_items c.sfield_line lo hi
+  __u_copy_items c.sfield_mod lo hi
+  c.sfield_count = c.sfield_count + hi - lo
+  return 100 + new
+
+fn __u_copy_enum (c:__UComp, eid, inst, name:bytes) effects(read,write,alloc)
+  new = c.enum_count
+  vec_push c.enum_name_off c.enum_names.len
+  vec_push c.enum_name_len name.len
+  bytes_push c.enum_names (bytes_as_ptr name) name.len
+  vec_push c.enum_var_off c.evar_count
+  __u_copy_items c.enum_var_cnt eid (eid + 1)
+  __u_copy_items c.enum_has_payload eid (eid + 1)
+  __u_copy_items c.enum_max_arity eid (eid + 1)
+  vec_push c.enum_size 8
+  vec_push c.enum_align 8
+  vec_push c.enum_niche_kind 0
+  vec_push c.enum_laid 0
+  vec_push c.enum_gen (-1 - inst)
+  c.enum_count = new + 1
+  lo = c.enum_var_off[eid]; hi = lo + c.enum_var_cnt[eid]
+  key = bytes_new 48
+  for v in lo..hi
+    bytes_clear key
+    bytes_push_i64 key new
+    bytes_push_u8 key ':'
+    bytes_push key ((bytes_as_ptr c.evar_names) + c.evar_name_off[v]) c.evar_name_len[v]
+    map_set_i64 c.evar_map (bytes_as_ptr key) key.len (c.evar_count + v - lo)
+    vec_push c.evar_f_off c.efield_count
+    f_lo = c.evar_f_off[v]; f_hi = f_lo + c.evar_f_cnt[v]
+    __u_copy_items c.efield_name_off f_lo f_hi
+    __u_copy_items c.efield_name_len f_lo f_hi
+    __u_copy_items c.efield_ty_off f_lo f_hi
+    __u_copy_items c.efield_ty_len f_lo f_hi
+    __u_copy_items c.efield_kind f_lo f_hi
+    __u_copy_items c.efield_line f_lo f_hi
+    __u_copy_items c.efield_mod f_lo f_hi
+    c.efield_count = c.efield_count + f_hi - f_lo
+  end
+  __u_copy_items c.evar_name_off lo hi
+  __u_copy_items c.evar_name_len lo hi
+  __u_copy_items c.evar_vals lo hi
+  __u_copy_items c.evar_f_cnt lo hi
+  c.evar_count = c.evar_count + hi - lo
+  return -1000 - new
+
+// Argument n of a type of kind k: the i64 of Vec<i64>, the str of Pair<i64, str>. 0 when it has none.
+fn __u_type_arg (c:__UComp, k, n) effects(read)
+  g = __u_gen_of c k
+  a = 0
+  if g < 0
+    base = __u_gen_of c c.inst_base[-1 - g]
+    a = if n < c.gen_cnt[base - 1] then c.inst_args[c.inst_lo[-1 - g] + n] else 0 end
+  elif k >= 2000000 && k < 3000000 && n == 0; a = __u_vec_elem_kind c k
+  elif k >= 3000000 && k < 4000000 && n < 2
+    a = if n == 1 then __u_map_val_kind c k elif (__u_map_key_kind c k) == 1 then 19 else 23 end
+  elif k >= 5000000 && k < 7000000; a = __u_part_kind c k n
+  end
+  return if a == 0 then 23 else a end
+
+// Finds what the parameters of generic g (its number + 1) stand for when the type in tokens s..e describes a value of kind k: `Vec<T>` and a Vec<str> make T a str. args has a place for each parameter, 0 while it is unknown.
+fn __u_match_type (c:__UComp, s, e, k, g, args:vec) effects(read,write)
+  i = if s < e then (__u_param_index c g c.toff[s] c.tlen[s]) else -1 end
+  if i >= 0 && s + 1 == e
+    if args[i] == 0; args[i] = if k == 0 || k == 24 then 23 elif k == 20 then 19 else k end; end
+    return 0
+  end
+  while s < e && (__u_tok_eq c s "<" 1) == 0; s += 1; end
+  n = 0
+  while s + 1 < e && (__u_tok_eq c s ">" 1) == 0
+    z = __u_type_stop c (s + 1) e
+    __u_match_type c (s + 1) z (__u_type_arg c k n) g args
+    s = z
+    n += 1
+  end
+  return 0
+
+// __u_match_type for a type that is not in the tokens but in the text at p. The line that is being read keeps its tokens.
+fn __u_match_type_text (c:__UComp, p, n, k, g, args:vec) effects(read,write,alloc)
+  if n <= 0; return 0; end
+  to = c.toff; tl = c.tlen; tk = c.tkind; tv = c.tval; ta = c.tadj; tb = c.tbuf; tn = c.tcnt; tp = c.tpos; is_old = c.intern_strs
+  __u_tok_init c 32
+  c.intern_strs = 0
+  __u_tokenize c p n
+  __u_match_type c 0 c.tcnt k g args
+  c.toff = to; c.tlen = tl; c.tkind = tk; c.tval = tv; c.tadj = ta; c.tbuf = tb; c.tcnt = tn; c.tpos = tp; c.intern_strs = is_old
+  return 0
+
 // The type at s_idx..e_idx as part of an Option or Result: i64 is 23 there, not 0.
 fn __u_parse_part_type (c:__UComp, s_idx, e_idx) effects(read,write,alloc,trap)
   k = __u_parse_type c s_idx e_idx
-  if k == 0 && e_idx == s_idx + 1 && ((__u_tok_eq c s_idx "i64" 3) != 0 || (__u_tok_eq c s_idx "u64" 3) != 0 || (__u_tok_eq c s_idx "bool" 4) != 0); return 23; end
+  if k == 0 && e_idx == s_idx + 1 && ((__u_tok_eq c s_idx "i64" 3) != 0 || (__u_tok_eq c s_idx "u64" 3) != 0 || (__u_tok_eq c s_idx "bool" 4) != 0 || (__u_param_type c c.toff[s_idx] c.tlen[s_idx]) != 0); return 23; end
   return k
 
 fn __u_parse_type (c:__UComp, s_idx, e_idx) effects(read,write,alloc,trap)
@@ -3819,6 +4162,10 @@ fn __u_parse_type (c:__UComp, s_idx, e_idx) effects(read,write,alloc,trap)
   end
   tp0 = __u_tok_ptr c s_idx
   tl0 = __u_tok_len c s_idx
+  if c.scope_gen != 0 && s_idx + 1 == e_idx
+    par = __u_param_type c tp0 tl0
+    if par != 0; return if par == 23 then 0 else par end; end
+  end
   tc0 = if tl0 > 0 then (ptr_cast(u8, tp0)[0]) else 0 end
   maybe_kw_ty = 0
   if tl0 == 3
@@ -4005,9 +4352,9 @@ fn __u_parse_type (c:__UComp, s_idx, e_idx) effects(read,write,alloc,trap)
       sl_ty = __u_tok_len c (s_idx + 2)
       if (__u_check_alias_vis c t_mid_ty sp_ty sl_ty) == 0; return 0; end
       sid_a = __u_alias_sym_get c t_mid_ty c.struct_map sp_ty sl_ty -1
-      if sid_a >= 0; return 100 + sid_a; end
+      if sid_a >= 0; return __u_use_type c (100 + sid_a) (s_idx + 3) e_idx; end
       eid_a = __u_alias_sym_get c t_mid_ty c.enum_map sp_ty sl_ty -1
-      if eid_a >= 0; return 0 - 1000 - eid_a; end
+      if eid_a >= 0; return __u_use_type c (-1000 - eid_a) (s_idx + 3) e_idx; end
       em_a = bytes_new 80
       bytes_push em_a "unknown type '"
       bytes_push em_a tp tl
@@ -4028,13 +4375,9 @@ fn __u_parse_type (c:__UComp, s_idx, e_idx) effects(read,write,alloc,trap)
     return 0
   end
   sid = __u_sym_get c c.struct_map tp tl -1
-  if sid >= 0
-    return 100 + sid
-  end
+  if sid >= 0; return __u_use_type c (100 + sid) (s_idx + 1) e_idx; end
   eid = __u_sym_get c c.enum_map tp tl -1
-  if eid >= 0
-    return -1000 - eid
-  end
+  if eid >= 0; return __u_use_type c (-1000 - eid) (s_idx + 1) e_idx; end
   if (__u_tok_eq c s_idx "str" 3) != 0; return 19; end
   if (__u_tok_eq c s_idx "Str" 3) != 0
     __u_err c "deprecated `Str` type was removed; use `str`" 44
@@ -4062,14 +4405,23 @@ fn __u_parse_type (c:__UComp, s_idx, e_idx) effects(read,write,alloc,trap)
   __u_err_bytes c em_ut
   return 0
 
-// Reads the name of a type at c.tpos, like `Pair` or `m.Pair`, and moves c.tpos behind it. An i64 is kind 23.
+// Reads the type at c.tpos, like `Node`, `m.Node` or `Pair<i64, str>`, and moves c.tpos behind it. An i64 is kind 23.
 fn __u_take_type (c:__UComp, end_pos) effects(read,write,alloc,trap)
   s = c.tpos
   if s >= end_pos || (__u_tok_kind c s) != 1; return __u_fail c "expected the name of a type"; end
   e = s + 1
   if e + 1 < end_pos && (__u_tok_eq c e "." 1) != 0 && (__u_tok_kind c (e + 1)) == 1; e += 2; end
+  e = __u_args_end c e end_pos
   c.tpos = e
   return __u_parse_part_type c s e
+
+// The token after the type arguments that start with a `<` right behind the name before token i, or i when there are none.
+fn __u_args_end (c:__UComp, i, end_pos) effects(read)
+  if i >= end_pos || (__u_tok_adj c i) == 0 || (__u_tok_eq c i "<" 1) == 0; return i; end
+  z = i + 1
+  while z < end_pos && (__u_tok_eq c (__u_type_stop c z end_pos) "," 1) != 0; z = (__u_type_stop c z end_pos) + 1; end
+  z = __u_type_stop c z end_pos
+  return if z < end_pos && (__u_tok_eq c z ">" 1) != 0 then z + 1 else i end
 
 // 1, 2 or 3 when token `pos` is `size_of`, `align_of` or `offset_of`.
 fn __u_layout_word (c:__UComp, pos) effects(read)
@@ -5435,7 +5787,7 @@ fn __u_err_object_op (c:__UComp, tok, lk, rk) effects(read,write,alloc)
 
 // Adds ", or write fn T.np" to a message about a value of kind k.
 fn __u_push_hook_hint (c:__UComp, em:bytes, k, np) effects(read,write,alloc)
-  if (str_len np) == 0; return 0; end
+  if (str_len np) == 0 || (__u_base_kind c k) != k; return 0; end
   bytes_push em ", or write fn "
   __u_append_kind_name c em k
   bytes_push em "."
@@ -5616,6 +5968,13 @@ fn __u_to_text (c:__UComp, slot, k, sid, want) effects(read,write,alloc)
 
 // __u_to_text for a value on its own, which can't be a number when text is wanted.
 fn __u_fit_text (c:__UComp, slot, k, sid, want) effects(read,write,alloc)
+  if want == 23 && (__u_is_object_kind (__u_eff_kind k sid)) != 0
+    em = bytes_new 64
+    bytes_push em "type mismatch: expected i64, got "
+    __u_append_kind_name c em (__u_eff_kind k sid)
+    __u_err_bytes c em
+    return slot
+  end
   if want == 19 && ((__u_is_narrow_int_kind k) != 0 || ((k == 0 || k == 23) && sid == -1 && (__u_is_number c slot) != 0))
     __u_err c "type mismatch: expected str, got i64" 36
     return slot
@@ -7009,7 +7368,68 @@ fn __u_inline_boundary (c:__UComp, idx, inline_stop) effects(read)
   end
   return 0
 
-fn __u_emit_enum_ctor (c:__UComp, eid, vidx, end_pos) effects(read,write,alloc,trap)
+// The case of enum `eid` with the name in token t, or -1.
+fn __u_enum_case (c:__UComp, eid, t) effects(read,write,alloc)
+  key = bytes_new 48
+  bytes_push_i64 key eid
+  bytes_push_u8 key ':'
+  bytes_push key c.toff[t] c.tlen[t]
+  return map_get_i64 c.evar_map (bytes_as_ptr key) key.len -1
+
+// A value of enum `eid`, whose name is token pos: `Shape.Box(3, 4)`, `Tree<i64>.Leaf`.
+fn __u_parse_enum_value (c:__UComp, eid, pos, end_pos, ek_in) effects(read,write,alloc,trap)
+  dot = __u_args_end c (pos + 1) end_pos
+  if dot > pos + 1
+    k = __u_use_type c (-1000 - eid) (pos + 1) dot
+    if c.had_err != 0; return 0; end
+    eid = -1000 - k
+  end
+  if dot + 1 >= end_pos || (__u_tok_eq c dot "." 1) == 0 || (__u_tok_kind c (dot + 1)) != 1
+    if (__u_err_colon_path c dot end_pos) != 0; return 0; end
+    __u_err c "enum name must be followed by .Variant" 38
+    return 0
+  end
+  vidx = __u_enum_case c eid (dot + 1)
+  if vidx < 0
+    em = bytes_new 96
+    bytes_push em "unknown enum variant '"
+    __u_append_enum_name c em eid
+    bytes_push_u8 em '.'
+    bytes_push em c.toff[dot + 1] c.tlen[dot + 1]
+    bytes_push em "'"
+    return __u_err_bytes c em
+  end
+  c.tpos = dot + 2
+  return __u_emit_enum_ctor c eid vidx end_pos ek_in
+
+// The instance of generic enum `eid` that a value of its case vidx belongs to, when `args` has all its types. Otherwise 0, and at the last argument (final = 1) an error.
+fn __u_infer_enum (c:__UComp, eid, vidx, args:vec, final) effects(read,write,alloc,trap)
+  g = c.enum_gen[eid]
+  for i in 0..args.len
+    if args[i] != 0; continue; end
+    if final == 0; return 0; end
+    name = bytes_new 32
+    __u_append_enum_name c name eid
+    em = bytes_new 160
+    bytes_push em "the type "
+    n = c.gen_lo[g - 1] + i
+    bytes_push em ((bytes_as_ptr c.gen_names) + c.gen_off[n]) c.gen_len[n]
+    bytes_push em " of "
+    bytes_push em (bytes_as_ptr name) name.len
+    bytes_push em " isn't known here: write "
+    bytes_push em (bytes_as_ptr name) name.len
+    bytes_push em "<..>."
+    bytes_push em ((bytes_as_ptr c.evar_names) + c.evar_name_off[vidx]) c.evar_name_len[vidx]
+    return __u_err_bytes c em
+  end
+  return __u_instance c (-1000 - eid) args
+
+fn __u_emit_enum_ctor (c:__UComp, eid, vidx, end_pos, ek_in) effects(read,write,alloc,trap)
+  if c.enum_gen[eid] > 0 && ek_in <= -1000 && (__u_base_kind c ek_in) == -1000 - eid
+    // The type that is expected here says what the parameters are.
+    vidx += c.enum_var_off[-1000 - ek_in] - c.enum_var_off[eid]
+    eid = -1000 - ek_in
+  end
   ehp:vec = c.enum_has_payload
   evv:vec = c.evar_vals
   if ehp[eid] == 0
@@ -7038,11 +7458,17 @@ fn __u_emit_enum_ctor (c:__UComp, eid, vidx, end_pos) effects(read,write,alloc,t
   avl = vec_new 8
   a_ts = vec_new 8
   a_te = vec_new 8
+  gen = c.enum_gen[eid]
+  targs = vec_new 4
+  if gen > 0
+    for i in 0..c.gen_cnt[gen - 1]; vec_push targs 0; end
+  end
   if arity == 0
     if has_par != 0
       __u_err c "unit variant takes no payload arguments" 39
       return 0
     end
+    if gen > 0; return __u_infer_enum c eid vidx targs 1; end
   else
     if has_par == 0
       em = bytes_new 96
@@ -7079,6 +7505,7 @@ fn __u_emit_enum_ctor (c:__UComp, eid, vidx, end_pos) effects(read,write,alloc,t
           end
           c.tpos = seg_ec
           c.last_var_ptr = 0; c.last_var_len = 0
+          c.expected_kind = if argc < arity && gen <= 0 then efk[foff + argc] else 0 end
           aslot = __u_parse_expr c ti_ec 1
           if c.had_err != 0; return 0; end
           if c.tpos != ti_ec
@@ -7092,6 +7519,18 @@ fn __u_emit_enum_ctor (c:__UComp, eid, vidx, end_pos) effects(read,write,alloc,t
           vec_push avl c.last_var_len
           vec_push a_ts seg_ec
           vec_push a_te ti_ec
+          if gen > 0 && argc < arity
+            // An argument can tell what the names stand for, also for the arguments after it.
+            __u_match_type_text c ((bytes_as_ptr c.efield_names) + c.efield_ty_off[foff + argc]) c.efield_ty_len[foff + argc] (__u_eff_kind c.last_expr_kind c.last_str_id) gen targs
+            k_inst = __u_infer_enum c eid vidx targs (if argc + 1 == arity then 1 else 0 end)
+            if c.had_err != 0; return 0; end
+            if k_inst != 0
+              vidx += c.enum_var_off[-1000 - k_inst] - c.enum_var_off[eid]
+              eid = -1000 - k_inst
+              foff = evfo[vidx]
+              gen = 0
+            end
+          end
           argc += 1
           seg_ec = ti_ec + 1
         end
@@ -8316,15 +8755,10 @@ fn __u_parse_atom_body (c:__UComp, end_pos, expression_head, inline_stop) effect
     end
     if ((__u_tok_eq c pos "alloc" 5) != 0 || (__u_tok_eq c pos "new" 3) != 0) && (map_has c.loc_map np nl) == 0
       if (__u_sym_has c c.fn_map np nl) != 0; __u_err_shadowed_builtin c np nl; return 0; end
-      si_st = array i64 2
-      __u_resolve_sym_tok c c.struct_map (pos + 1) end_pos si_st
+      c.tpos = pos + 1
+      sid = (__u_take_type c end_pos) - 100
       if c.had_err != 0; return 0; end
-      sid = si_st[0]
-      if sid < 0
-        __u_err c "unknown struct in alloc/new" 27
-        return 0
-      end
-      c.tpos = si_st[1]
+      if (__u_is_struct_kind (sid + 100)) == 0; return __u_fail c "alloc expects a struct"; end
       ssv:vec = c.struct_size
       sz = ssv[sid]
       if sz <= 0; sz = 8; end
@@ -8493,15 +8927,9 @@ fn __u_parse_atom_body (c:__UComp, end_pos, expression_head, inline_stop) effect
         c.tpos = pos + 1
       end
       v_lim = if is_cp_v != 0 then close_v else end_pos end
-      si_v = array i64 2
-      __u_resolve_sym_tok c c.struct_map c.tpos v_lim si_v
+      sid_v = (__u_take_type c v_lim) - 100
       if c.had_err != 0; return 0; end
-      sid_v = si_v[0]
-      if sid_v < 0
-        __u_err c "unknown struct in view" 22
-        return 0
-      end
-      c.tpos = si_v[1]
+      if (__u_is_struct_kind (sid_v + 100)) == 0; return __u_fail c "view expects a struct"; end
       ptr_s = 0
       ptr_k = 0
       if is_cp_v != 0
@@ -8755,27 +9183,7 @@ fn __u_parse_atom_body (c:__UComp, end_pos, expression_head, inline_stop) effect
         end
         aeid = __u_alias_sym_get c t_mid c.enum_map sp sl -1
         if aeid >= 0
-          avpos = -1
-          if pos + 4 < end_pos && (__u_tok_kind c (pos + 3)) == 5 && (__u_tok_eq c (pos + 3) "." 1) != 0 && (__u_tok_kind c (pos + 4)) == 1
-            avpos = pos + 4
-          elif (__u_err_colon_path c (pos + 3) end_pos) != 0
-            return 0
-          end
-          if avpos < 0
-            __u_err c "enum name must be followed by .Variant" 38
-            return 0
-          end
-          avp = __u_tok_ptr c avpos; avl = __u_tok_len c avpos
-          aek = bytes_new 48
-          bytes_push_i64 aek aeid; bytes_push_u8 aek ':'; bytes_push aek avp avl
-          avidx = map_get_i64 c.evar_map (bytes_as_ptr aek) aek.len -1
-          if avidx < 0
-            __u_err c "unknown enum variant" 20
-            return 0
-          end
-          aevv:vec = c.evar_vals
-          c.tpos = avpos + 1
-          return __u_emit_enum_ctor c aeid avidx end_pos
+          return __u_parse_enum_value c aeid (pos + 2) end_pos ek_in
         end
         acid = __u_alias_sym_get c t_mid c.const_map sp sl -1
         if acid >= 0
@@ -8900,36 +9308,7 @@ fn __u_parse_atom_body (c:__UComp, end_pos, expression_head, inline_stop) effect
     end
     eid = __u_sym_get c c.enum_map np nl -1
     if eid >= 0
-      vpos = -1
-      if pos + 2 < end_pos && (__u_tok_kind c (pos + 1)) == 5 && (__u_tok_eq c (pos + 1) "." 1) != 0 && (__u_tok_kind c (pos + 2)) == 1
-        vpos = pos + 2
-      elif (__u_err_colon_path c (pos + 1) end_pos) != 0
-        return 0
-      end
-      if vpos < 0
-        __u_err c "enum name must be followed by .Variant" 38
-        return 0
-      end
-      vp = __u_tok_ptr c vpos
-      vl = __u_tok_len c vpos
-      ek = bytes_new 48
-      bytes_push_i64 ek eid
-      bytes_push_u8 ek ':'
-      bytes_push ek vp vl
-      vidx = map_get_i64 c.evar_map (bytes_as_ptr ek) ek.len -1
-      if vidx < 0
-        em = bytes_new 96
-        bytes_push em "unknown enum variant '"
-        bytes_push em np nl
-        bytes_push_u8 em '.'
-        bytes_push em vp vl
-        bytes_push em "'"
-        __u_err_bytes c em
-        return 0
-      end
-      evv:vec = c.evar_vals
-      c.tpos = vpos + 1
-      return __u_emit_enum_ctor c eid vidx end_pos
+      return __u_parse_enum_value c eid pos end_pos ek_in
     end
     rid = __u_reg_local_get c np nl
     if rid >= 0
@@ -10504,6 +10883,7 @@ fn __u_parse_expr_context (c:__UComp, end_pos, min_prec, inline_stop) effects(re
       __u_err c "static division by zero" 23
       return 0
     end
+    if (op == 8 || op == 9) && lhs_ek <= -1000; c.expected_kind = lhs_ek; end
     rhs = __u_parse_expr_context c end_pos (prec + 1) inline_stop
     rhs_k = c.last_expr_kind
     if c.had_err != 0
@@ -12644,7 +13024,7 @@ fn __u_compile_stmt (c:__UComp) effects(read,write,alloc,trap)
               sp_pe = __u_tok_ptr c (pi + 2); sl_pe = __u_tok_len c (pi + 2)
               if (__u_check_alias_vis c t_mid_pe sp_pe sl_pe) == 0; return 0; end
               ace_pe = __u_alias_sym_get c t_mid_pe c.enum_map sp_pe sl_pe -1
-              if ace_pe != pe_eid
+              if -1000 - ace_pe != (__u_base_kind c (-1000 - pe_eid))
                 __u_err c "enum mismatch in payload enum match arm" 39
                 return 0
               end
@@ -12660,7 +13040,7 @@ fn __u_compile_stmt (c:__UComp) effects(read,write,alloc,trap)
                 __u_err c "unknown enum qualifier in match arm" 35
                 return 0
               end
-              if ce_pe != pe_eid
+              if -1000 - ce_pe != (__u_base_kind c (-1000 - pe_eid))
                 __u_err c "enum mismatch in payload enum match arm" 39
                 return 0
               end
@@ -13745,7 +14125,7 @@ fn __u_compile_stmt (c:__UComp) effects(read,write,alloc,trap)
     c.tpos = 2
     c.last_var_ptr = 0; c.last_var_len = 0
     old_lk_pre = if cop == 0 then (map_get_i64 c.loc_kind lp ll 0) else 0 end
-    c.expected_kind = if (__u_vec_elem_width c old_lk_pre) != 0 || (__u_is_ptr_kind old_lk_pre) != 0 || (__u_is_option_kind old_lk_pre) != 0 || (__u_is_result_kind old_lk_pre) != 0 then old_lk_pre else 0 end
+    c.expected_kind = if old_lk_pre <= -1000 || (__u_vec_elem_width c old_lk_pre) != 0 || (__u_is_ptr_kind old_lk_pre) != 0 || (__u_is_option_kind old_lk_pre) != 0 || (__u_is_result_kind old_lk_pre) != 0 then old_lk_pre else 0 end
     rhs = __u_parse_expr c c.tcnt 1
     c.expected_kind = 0
     rhs_vp_s = c.last_var_ptr; rhs_vl_s = c.last_var_len
@@ -15153,9 +15533,9 @@ fn __u_compile_stmt (c:__UComp) effects(read,write,alloc,trap)
     end
   end
   c.tpos = 0
-  if (__u_tok_eq c 0 "Ok" 2) != 0 || (__u_tok_eq c 0 "Err" 3) != 0 || (__u_tok_eq c 0 "Some" 4) != 0 || (__u_tok_eq c 0 "None" 4) != 0
-    c.expected_kind = __u_tail_kind c
-  end
+  // This may be the last expression, whose type the function declares.
+  tail_k = __u_tail_kind c
+  c.expected_kind = if tail_k <= -1000 || (tail_k >= 5000000 && tail_k < 7000000) then tail_k else 0 end
   es = __u_parse_expr c c.tcnt 1
   c.expected_kind = 0
   if c.had_err != 0; return 0; end
@@ -16238,7 +16618,7 @@ fn __u_parse_enum_elems (c:__UComp, eid, start_i, next_val_box:i64[], close_mode
           end
           ty_off_b = efn.len
           for ti_ef in ty_s..p_i
-            if ti_ef > ty_s; bytes_push_u8 efn ' '; end
+            if ti_ef > ty_s && (__u_tok_adj c ti_ef) == 0; bytes_push_u8 efn ' '; end
             bytes_push efn (__u_tok_ptr c ti_ef) (__u_tok_len c ti_ef)
           end
           vec_push efto ty_off_b
@@ -16310,6 +16690,9 @@ fn __u_layout_enum (c:__UComp, eid) effects(read,write,alloc,trap)
   if c.enum_has_payload[eid] == 0; return 0; end
   saved_mod = c.cur_mod
   saved_ln = c.cur_line
+  saved_gen = c.scope_gen
+  saved_args = c.scope_args
+  __u_enter_type c c.enum_gen[eid]
   evfo:vec = c.evar_f_off
   evfc:vec = c.evar_f_cnt
   efn:bytes = c.efield_names
@@ -16333,7 +16716,7 @@ fn __u_layout_enum (c:__UComp, eid) effects(read,write,alloc,trap)
         c.intern_strs = 0
         __u_tokenize c ((bytes_as_ptr efn) + efto[efidx]) tl_ef
         if c.had_err != 0; return 0; end
-        fk = __u_parse_type c 0 c.tcnt
+        fk = __u_field_type c
         if c.had_err != 0; return 0; end
         if fk >= 4000000 && fk < 5000000
           __u_err c "fixed-size inline arrays [T; N] are not supported directly in payload enum variants" 83
@@ -16351,6 +16734,8 @@ fn __u_layout_enum (c:__UComp, eid) effects(read,write,alloc,trap)
   enk[eid] = if v_hi - v_lo == 2 && unit_cnt == 1 && ref_cnt == 1 then 1 else 0 end
   c.cur_mod = saved_mod
   c.cur_line = saved_ln
+  c.scope_gen = saved_gen
+  c.scope_args = saved_args
   return 0
 
 // The size (what = 0) or alignment (1) of the type of kind `k`: a struct, an enum or a number. The line that is being read keeps its tokens.
@@ -18374,7 +18759,7 @@ fn __u_record_sfield (c:__UComp, np, nl, ty_ts, ty_te, ln) effects(read,write,al
   vec_push sfnl nl
   ty_start_b = sfn.len
   for ti_rf in ty_ts..pure_te
-    if ti_rf > ty_ts; bytes_push_u8 sfn ' '; end
+    if ti_rf > ty_ts && (__u_tok_adj c ti_rf) == 0; bytes_push_u8 sfn ' '; end
     bytes_push sfn (__u_tok_ptr c ti_rf) (__u_tok_len c ti_rf)
   end
   vec_push sfto ty_start_b
@@ -18392,6 +18777,11 @@ fn __u_record_sfield (c:__UComp, np, nl, ty_ts, ty_te, ln) effects(read,write,al
   c.sfield_count = c.sfield_count + 1
   return 0
 
+// The kind of the field type in the tokens. An i64 that a type parameter stands for is 23, which takes numbers only.
+fn __u_field_type (c:__UComp) effects(read,write,alloc,trap)
+  k = __u_parse_type c 0 c.tcnt
+  return if k == 0 && c.scope_gen != 0 && c.tcnt == 1 && (__u_param_type c c.toff[0] c.tlen[0]) != 0 then 23 else k end
+
 // Works out the fields, the size and the alignment of struct `sid` when they are first needed, so types can be used before they are declared.
 fn __u_layout_struct (c:__UComp, sid) effects(read,write,alloc,trap)
   done = c.struct_laid
@@ -18408,6 +18798,9 @@ fn __u_layout_struct (c:__UComp, sid) effects(read,write,alloc,trap)
   done[sid] = 2
   saved_mod = c.cur_mod
   saved_ln = c.cur_line
+  saved_gen = c.scope_gen
+  saved_args = c.scope_args
+  __u_enter_type c c.struct_gen[sid]
   sfn:bytes = c.sfield_names
   sfno:vec = c.sfield_name_off
   sfnl:vec = c.sfield_name_len
@@ -18473,8 +18866,9 @@ fn __u_layout_struct (c:__UComp, sid) effects(read,write,alloc,trap)
         if sw != 0
           fk = if (__u_tok_eq c 0 "f64" 3) != 0 then 17 elif sw == 9 then 21 else (__u_width_to_narrow_kind sw) end
         else
-          fk = __u_parse_type c 0 c.tcnt
+          fk = __u_field_type c
           if c.had_err != 0; return 0; end
+          sw = if (__u_is_narrow_int_kind fk) != 0 then __u_narrow_kind_to_width fk elif fk == 21 then 9 else 0 end
         end
       end
     end
@@ -18658,6 +19052,8 @@ fn __u_layout_struct (c:__UComp, sid) effects(read,write,alloc,trap)
   end
   c.cur_mod = saved_mod
   c.cur_line = saved_ln
+  c.scope_gen = saved_gen
+  c.scope_args = saved_args
   done[sid] = 1
   return 0
 
@@ -19722,6 +20118,11 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
   c.struct_field_lo = vec_new 16
   c.struct_laid = vec_new 16
   c.enum_laid = vec_new 8
+  c.hdr_params = vec_new 8
+  c.gen_names = bytes_new 32; c.gen_off = vec_new 8; c.gen_len = vec_new 8; c.gen_lo = vec_new 8; c.gen_cnt = vec_new 8
+  c.struct_gen = vec_new 16; c.enum_gen = vec_new 8
+  c.inst_base = vec_new 8; c.inst_lo = vec_new 8; c.inst_deep = vec_new 8; c.inst_args = vec_new 16; c.inst_map = map_new
+  c.lay_late = 1
   __u_tok_init c 256
   c.tcnt = 0
   c.tpos = 0
@@ -19858,6 +20259,7 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
   for_lines lp ll in src_p src_l
     ln += 1
     c.cur_line = ln
+    c.decl_open = if in_struct >= 0 || in_enum >= 0 then 1 else 0 end
     if ll >= 6 && (ptr_cast(u8, lp)[0]) == '#' && (ptr_cast(u8, lp)[1]) == '@'
       if ll >= 7 && (mem_eq lp "#@mod " 6) != 0
         if c.pending_reclaim_attr != 0
@@ -20243,7 +20645,9 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
       vec_push ema_e 0
       vec_push enk_e 0
       vec_push c.enum_laid 0
+      vec_push c.enum_gen (__u_new_generic c)
       c.enum_count = eid + 1
+      c.decl_open = 1
       enum_next_v[0] = 0
       if c.tcnt >= 3 && (__u_tok_kind c 2) == 5 && (__u_tok_eq c 2 "{" 1) != 0
         done_e = __u_parse_enum_elems c eid 3 enum_next_v 1
@@ -20354,7 +20758,9 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
         vec_push sfv_p st_flags
         vec_push c.struct_field_lo c.sfield_count
         vec_push c.struct_laid 0
+        vec_push c.struct_gen (__u_new_generic c)
         c.struct_count = sid + 1
+        c.decl_open = 1
         st_lp_i = st_name_i + 1
         if st_is_inl != 0
           rp_st = __u_find_matching c st_lp_i c.tcnt 3 4
@@ -20804,18 +21210,14 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
     __u_err c msg (str_len msg)
     return c
   end
-  lay = 0
-  while lay < c.struct_count
-    __u_layout_struct c lay
+  c.decl_open = 0
+  // Every type is declared now. Laying one out can add instances of the generic ones.
+  lay_s = 0; lay_e = 0
+  while lay_s < c.struct_count || lay_e < c.enum_count
+    if lay_s < c.struct_count; __u_layout_struct c lay_s; lay_s += 1; else; __u_layout_enum c lay_e; lay_e += 1; end
     if c.had_err != 0; return c; end
-    lay += 1
   end
-  lay = 0
-  while lay < c.enum_count
-    __u_layout_enum c lay
-    if c.had_err != 0; return c; end
-    lay += 1
-  end
+  c.lay_late = 0
   if c.pvar_count > 0
     __u_resolve_pvar_kinds c
     if c.had_err != 0; return c; end
