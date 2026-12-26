@@ -10336,8 +10336,9 @@ fn __na_emit_builtin (na:__UNative, bid, argc, dest_reg, bflags, arg_slots:i64[]
     arm64_b_cond code 2 0
     arm64_ldr code 12 r0 0
     if bid == 235
-      arm64_lsl_imm code 13 r1 1
-      arm64_strh_reg code r2 12 13
+      // x13..x15 hold variables here: x9 is free once the data pointer is in x12.
+      arm64_lsl_imm code 9 r1 1
+      arm64_strh_reg code r2 12 9
     else
       arm64_str_w_reg_lsl2 code r2 12 r1
     end
@@ -10385,8 +10386,8 @@ fn __na_emit_builtin (na:__UNative, bid, argc, dest_reg, bflags, arg_slots:i64[]
       r1 = __na_get_arg_reg na 1 10 arg_slots arg_is_c arg_cval cache_slot reg_of_slot slot_off
       arm64_ldr code 12 r0 0
       if bid == 239
-        arm64_lsl_imm code 13 r1 1
-        arm64_strh_reg code r2 12 13
+        arm64_lsl_imm code 9 r1 1
+        arm64_strh_reg code r2 12 9
       else
         arm64_str_w_reg_lsl2 code r2 12 r1
       end
@@ -10425,8 +10426,8 @@ fn __na_emit_builtin (na:__UNative, bid, argc, dest_reg, bflags, arg_slots:i64[]
     else
       r1 = __na_get_arg_reg na 1 10 arg_slots arg_is_c arg_cval cache_slot reg_of_slot slot_off
       if bid == 243
-        arm64_lsl_imm code 13 r1 1
-        arm64_strh_reg code r2 r0 13
+        arm64_lsl_imm code 12 r1 1
+        arm64_strh_reg code r2 r0 12
       else
         arm64_str_w_reg_lsl2 code r2 r0 r1
       end

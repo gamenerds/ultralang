@@ -663,3 +663,30 @@ test compact_vec_slab_alloc_grow_and_free
   assert_eq (slab_live_bytes sa) 0
   vec_free v32
   assert_eq (slab_live_count sa) 0
+
+fn _cv_store_16 (v:Vec<u16>, i, a, b) -> i64 effects(write)
+  t = a * b; u = a + b; w = a - b
+  v[i] = 5
+  return t * 100 + u * 10 + w
+end
+
+fn _cv_store_16_in_loop (v:Vec<i16>, a, b) -> i64 effects(write)
+  s = 0
+  for i in 0..v.len
+    t = a * i; u = b + i; w = a - i
+    v[i] = 5
+    s += t * 100 + u * 10 + w
+  end
+  return s
+end
+
+// On arm64 the store computed its address in a register that held one of the other variables (#135).
+test compact_vec_store_keeps_other_variables
+  v16 = vec_new<u16>
+  vi16 = vec_new<i16>
+  for i in 0..8; vec_push v16 i; vec_push vi16 i; end
+  assert_eq (_cv_store_16 v16 3 7 6) 4331
+  assert_eq v16[3] 5
+  assert_eq (_cv_store_16_in_loop vi16 3 4) 8996
+  assert_eq vi16[7] 5
+end
