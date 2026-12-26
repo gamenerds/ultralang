@@ -312,68 +312,162 @@ fn f64_log (x) -> i64 effects(pure)
   ln2 = f64_from_bits 0x3FE62E42FEFA39EF
   return f64_bits ((f64_from_bits ln_m) + (__f64_from_i64 k) * ln2)
 
-// Core sin(r) on |r| <= pi/4.
-fn f64_sin_core (r) -> i64 effects(pure)
-  rf = f64_from_bits r
-  nr2 = -(rf * rf)
-  sum = rf
-  term = rf
-  for i in 1..9
-    d = (2 * i) * (2 * i + 1)
-    term = (term * nr2) / (__f64_from_i64 d)
-    sum = sum + term
-  end
-  return f64_bits sum
+// sin and cos follow fdlibm (k_sin.c, k_cos.c, e_rem_pio2.c), whose notice reads:
+//   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+//   Developed at SunPro, a Sun Microsystems, Inc. business.
+//   Permission to use, copy, modify, and distribute this software is freely granted,
+//   provided that this notice is preserved.
 
-// Core cos(r) on |r| <= pi/4.
-fn f64_cos_core (r) -> i64 effects(pure)
-  rf = f64_from_bits r
-  nr2 = -(rf * rf)
-  sum = 1.0
-  term = 1.0
-  for i in 1..9
-    d = (2 * i - 1) * (2 * i)
-    term = (term * nr2) / (__f64_from_i64 d)
-    sum = sum + term
-  end
-  return f64_bits sum
+// The bits of 2/pi in digits of 24, after two zeros.
+const _TWO_OVER_PI = [
+  0x000000, 0x000000, 0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62,
+  0x95993C, 0x439041, 0xFE5163, 0xABDEBB, 0xC561B7, 0x246E3A, 0x424DD2, 0xE00649,
+  0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129, 0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C,
+  0x7026B4, 0x5F7E41, 0x3991D6, 0x398353, 0x39F49C, 0x845F8B, 0xBDF928, 0x3B1FF8,
+  0x97FFDE, 0x05980F, 0xEF2F11, 0x8B5A0A, 0x6D1F6D, 0x367ECF, 0x27CB09, 0xB74F46,
+  0x3F669E, 0x5FEA2D, 0x7527BA, 0xC7EBE5, 0xF17B3D, 0x0739F7, 0x8A5292, 0xEA6BFB,
+  0x5FB11F, 0x8D5D08, 0x560330, 0x46FC7B
+]
 
-// sin(x) and cos(x) with pi/2 quadrant reduction.
-fn f64_sincos (x, want_cos) -> i64 effects(pure)
-  if (f64_is_nan x) != 0 || (f64_is_inf x) != 0
-    return 0x7FF8000000000000
+// Core sin(r + y) on |r + y| <= pi/4, where y is the tail of r.
+fn _f64_sin_core (r:f64, y:f64) -> f64 effects(pure)
+  z = r * r
+  p = 0.00833333333332248946124 + z * (-0.000198412698298579493134 + z * 0.00000275573137070700676789)
+  p = p + z * (z * z) * (-0.0000000250507602534068634195 + z * 0.000000000158969099521155010221)
+  v = z * r
+  return r - ((z * (0.5 * y - v * p) - y) + v * 0.166666666666666324348)
+
+// Core cos(r + y) on |r + y| <= pi/4, where y is the tail of r.
+fn _f64_cos_core (r:f64, y:f64) -> f64 effects(pure)
+  z = r * r
+  w = z * z
+  p = z * (0.0416666666666666019037 + z * (-0.00138888888888741095749 + z * 0.0000248015872894767294178))
+  p = p + w * w * (-0.000000275573143513906633035 + z * (0.00000000208757232129817482790 - z * 0.0000000000113596475577881948265))
+  half = 0.5 * z
+  a = 1.0 - half
+  return a + (((1.0 - a) - half) + (z * p - r * y))
+
+// sin(q * pi/2 + r + y); only the low two bits of q count.
+fn _f64_sin_quadrant (q, r:f64, y:f64) -> f64 effects(pure)
+  v = if (q & 1) == 0 then _f64_sin_core r y else _f64_cos_core r y end
+  return f64_from_bits ((f64_bits v) ^ ((q & 2) << 62))
+
+// The product of the mantissa m and the digits of 2/pi that has the weight of digit k.
+fn _f64_pio2_digit (m, k) effects(pure)
+  return (m & 0xFFFFFF) * _TWO_OVER_PI[k] + ((m >> 24) & 0xFFFFFF) * _TWO_OVER_PI[k + 1] + (m >> 48) * _TWO_OVER_PI[k + 2]
+
+// sin(x + q * pi/2) for finite x >= 2^20: Payne-Hanek reduction with 192 bits of x * 2/pi.
+fn _f64_sin_huge (x:f64, q) -> f64 effects(pure)
+  bits = f64_bits x
+  e = (bits >> 52) - 1075
+  m = (bits & 0xFFFFFFFFFFFFF) | 0x10000000000000
+  // Digits before k only add multiples of four quadrants.
+  k = (e + 46) / 24
+  c = (_f64_pio2_digit m (k + 7)) + ((_f64_pio2_digit m (k + 6)) & 0xFFFFFF) * 0x1000000
+  n3 = c & 0xFFFFFFFFFFFF
+  c = (c >> 48) + ((_f64_pio2_digit m (k + 6)) >> 24) + (_f64_pio2_digit m (k + 5))
+  low = c & 0xFFFFFF
+  c = (c >> 24) + (_f64_pio2_digit m (k + 4))
+  n2 = low + (c & 0xFFFFFF) * 0x1000000
+  c = (c >> 24) + (_f64_pio2_digit m (k + 3))
+  low = c & 0xFFFFFF
+  c = (c >> 24) + (_f64_pio2_digit m (k + 2))
+  n1 = low + (c & 0xFFFFFF) * 0x1000000
+  c = (c >> 24) + (_f64_pio2_digit m (k + 1))
+  low = c & 0xFFFFFF
+  c = (c >> 24) + (_f64_pio2_digit m k)
+  n0 = low + (c & 0xFFFFFF) * 0x1000000
+  // n0 has sh bits after the point; the two bits before it are the quadrant.
+  sh = 24 * k - e
+  q = q + (n0 >> sh)
+  n0 = n0 & ((1 << sh) - 1)
+  negative = n0 >> (sh - 1)
+  if negative != 0
+    q = q + 1
+    n0 = (1 << sh) - 1 - n0
+    n1 = n1 ^ 0xFFFFFFFFFFFF
+    n2 = n2 ^ 0xFFFFFFFFFFFF
+    n3 = n3 ^ 0xFFFFFFFFFFFF
   end
-  if (f64_is_zero x) != 0
-    return if want_cos != 0 then 0x3FF0000000000000 else x end
+  // The fraction as hi + lo.
+  unit = f64_from_bits ((1023 - sh) << 52)
+  step = 0.000000000000003552713678800501
+  t0 = (__f64_from_i64 n0) * unit
+  t1 = (__f64_from_i64 n1) * unit * step
+  t2 = (__f64_from_i64 n2) * unit * step * step
+  t3 = (__f64_from_i64 n3) * unit * step * step * step
+  hi = ((t3 + t2) + t1) + t0
+  lo = (((t0 - hi) + t1) + t2) + t3
+  // (hi + lo) * pi/2 as r + y, with the exact error of hi * pi/2.
+  split = 134217729.0 * hi
+  hh = split - (split - hi)
+  hl = hi - hh
+  prod = hi * 1.5707963267948966
+  err = ((hh * 1.5707963407039642 - prod) - hh * 0.000000013909067675399456 + hl * 1.5707963407039642) - hl * 0.000000013909067675399456
+  tail = err + (hi * 0.00000000000000006123233995736766 + lo * 1.5707963267948966)
+  r = prod + tail
+  y = (prod - r) + tail
+  if negative != 0
+    r = -r
+    y = -y
   end
-  // Reduce modulo 2*pi first if |x| is large
-  two_pi = 0x401921FB54442D18
-  xr = x
-  if (f64_cmp (f64_abs xr) two_pi) > 0
-    xr = f64_fmod xr two_pi
+  return _f64_sin_quadrant q r y
+
+// sin(x + q * pi/2) for finite x >= pi/4.
+fn _f64_sin_shifted (x:f64, q) -> f64 effects(pure)
+  if x >= 1048576.0; return _f64_sin_huge x q; end
+  // Cody-Waite: subtract k * pi/2 in parts, and use more parts when the result is small.
+  // The sum with 1.5 * 2^52 rounds to an integer, whose low bits are those of the f64.
+  shifted = x * 0.6366197723675814 + 6755399441055744.0
+  kf = shifted - 6755399441055744.0
+  k = f64_bits shifted
+  r = x - kf * 1.57079632673412561417
+  w = kf * 0.0000000000607710050650619224932
+  hi = r - w
+  if (abs hi) < 0.0078125
+    t = r
+    w = kf * 0.0000000000607710050630396597660
+    r = t - w
+    w = kf * 0.00000000000000000000202226624879595063154 - ((t - r) - w)
+    hi = r - w
+    if (abs hi) < x * 0.0000000000000017763568394002505
+      t = r
+      w = kf * 0.00000000000000000000202226624871116645580
+      r = t - w
+      w = kf * 0.0000000000000000000000000000000847842766036889956997 - ((t - r) - w)
+      hi = r - w
+    end
   end
-  // Quadrant k = round(xr / (pi/2))
-  inv_half_pi = 0x3FE45F306DC9C883
-  half_pi_hi = 0x3FF921FB54400000
-  half_pi_lo = 0x3DD0B4611A626331
-  kf = f64_mul xr inv_half_pi
-  adj = if kf < 0 then (f64_neg 0x3FE0000000000000) else 0x3FE0000000000000 end
-  k = f64_trunc_i64 (f64_add kf adj)
-  k_f = f64_from_i64 k
-  r = f64_sub (f64_sub xr (f64_mul k_f half_pi_hi)) (f64_mul k_f half_pi_lo)
-  q = (k + (if want_cos != 0 then 1 else 0 end)) & 3
-  match q
-    0 => return f64_sin_core r
-    1 => return f64_cos_core r
-    2 => return f64_neg (f64_sin_core r)
-    _ => return f64_neg (f64_cos_core r)
-  end
+  return _f64_sin_quadrant (q + k) hi ((r - hi) - w)
 
 fn f64_sin (x) -> i64 effects(pure)
-  f64_sincos x 0
+  size = x & 0x7FFFFFFFFFFFFFFF
+  if size >= 0x7FF0000000000000; return 0x7FF8000000000000; end
+  if size < 0x3FE921FB54442D18
+    // Below 2^-27 sin(x) rounds to x, which also keeps the sign of zero.
+    if size < 0x3E40000000000000; return x; end
+    r = f64_from_bits x
+    z = r * r
+    p = 0.00833333333332248946124 + z * (-0.000198412698298579493134 + z * 0.00000275573137070700676789)
+    p = p + z * (z * z) * (-0.0000000250507602534068634195 + z * 0.000000000158969099521155010221)
+    return f64_bits (r + z * r * (z * p - 0.166666666666666324348))
+  end
+  return (f64_bits (_f64_sin_shifted (f64_from_bits size) 0)) ^ (x ^ size)
 
 fn f64_cos (x) -> i64 effects(pure)
-  f64_sincos x 1
+  size = x & 0x7FFFFFFFFFFFFFFF
+  if size >= 0x7FF0000000000000; return 0x7FF8000000000000; end
+  if size < 0x3FE921FB54442D18
+    r = f64_from_bits x
+    z = r * r
+    w = z * z
+    p = z * (0.0416666666666666019037 + z * (-0.00138888888888741095749 + z * 0.0000248015872894767294178))
+    p = p + w * w * (-0.000000275573143513906633035 + z * (0.00000000208757232129817482790 - z * 0.0000000000113596475577881948265))
+    half = 0.5 * z
+    a = 1.0 - half
+    return f64_bits (a + (((1.0 - a) - half) + z * p))
+  end
+  return f64_bits (_f64_sin_shifted (f64_from_bits size) 1)
 
 // atan(t) for t >= 0.
 fn f64_atan_pos (t) -> i64 effects(pure)
@@ -1191,6 +1285,72 @@ test f64_transcendentals
   diff = f64_abs (f64_sub (f64_log e1) 0x3FF0000000000000)
   eps = f64_parse "1e-12" 5
   assert_eq (f64_cmp diff eps) -1
+end
+
+// Is the f64 at most one step away from the correctly rounded value?
+fn _f64_near (got, want) -> i64 effects(pure)
+  d = got - want
+  return d >= -1 && d <= 1
+
+test f64_sin_cos_against_exact_values
+  // x, sin(x) and cos(x), rounded from 2200-bit arithmetic: near multiples of pi/2, at the
+  // border between the two reductions, and up to the largest f64.
+  assert (_f64_near (f64_sin 0x3FE0000000000000) 0x3FDEAEE8744B05F0)
+  assert (_f64_near (f64_cos 0x3FE0000000000000) 0x3FEC1528065B7D50)
+  assert (_f64_near (f64_sin 0x3FF0000000000000) 0x3FEAED548F090CEE)
+  assert (_f64_near (f64_cos 0x3FF0000000000000) 0x3FE14A280FB5068C)
+  assert (_f64_near (f64_sin 0xC004000000000000) 0xBFE326AF0DCFCAB1)
+  assert (_f64_near (f64_cos 0xC004000000000000) 0xBFE9A2F7EF858B7D)
+  assert (_f64_near (f64_sin 0x3FF921FB54442D18) 0x3FF0000000000000)
+  assert (_f64_near (f64_cos 0x3FF921FB54442D18) 0x3C91A62633145C07)
+  assert (_f64_near (f64_sin 0x400921FB54442D18) 0x3CA1A62633145C07)
+  assert (_f64_near (f64_cos 0x400921FB54442D18) 0xBFF0000000000000)
+  assert (_f64_near (f64_sin 0xC012D97C7F3321D2) 0x3FF0000000000000)
+  assert (_f64_near (f64_cos 0xC012D97C7F3321D2) 0xBCAA79394C9E8A0A)
+  assert (_f64_near (f64_sin 0x4059000000000000) 0xBFE03425B78C4DB8)
+  assert (_f64_near (f64_cos 0x4059000000000000) 0x3FEB981DBF665FDF)
+  assert (_f64_near (f64_sin 0x40F3DF51848A0414) 0xBFF0000000000000)
+  assert (_f64_near (f64_cos 0x40F3DF51848A0414) 0xBD2B3D4B22B50FF2)
+  assert (_f64_near (f64_sin 0x412FFFFF00000000) 0xBFC4CB305757FA66)
+  assert (_f64_near (f64_cos 0x412FFFFF00000000) 0x3FEF932EC65B1D71)
+  assert (_f64_near (f64_sin 0x4130000000000000) 0x3FD526CCB2FC8656)
+  assert (_f64_near (f64_cos 0x4130000000000000) 0x3FEE33ADA92FE2AE)
+  assert (_f64_near (f64_sin 0xC1CDCD6500000000) 0xBFE1778CAE83C69B)
+  assert (_f64_near (f64_cos 0xC1CDCD6500000000) 0x3FEACFF8C7364234)
+  assert (_f64_near (f64_sin 0x430C6BF526340000) 0x3FEB76F88136CEBA)
+  assert (_f64_near (f64_cos 0x430C6BF526340000) 0xBFE06C154609D33F)
+  assert (_f64_near (f64_sin 0x4480F0CF064DD592) 0xBFEB453AB76BF397)
+  assert (_f64_near (f64_cos 0x4480F0CF064DD592) 0x3FE0BE2CEF01C8F4)
+  assert (_f64_near (f64_sin 0x7506AC5B262CA1FF) 0x3FF0000000000000)
+  assert (_f64_near (f64_cos 0x7506AC5B262CA1FF) 0xBC214AE72E6BA22F)
+  assert (_f64_near (f64_sin 0xFFEFFFFFFFFFFFFF) 0xBF7452FC98B34E97)
+  assert (_f64_near (f64_cos 0xFFEFFFFFFFFFFFFF) 0xBFEFFFE62ECFAB75)
+  // Where the reduction by parts takes one, two and three steps, and the f64 nearest to a multiple of pi/2.
+  assert (_f64_near (f64_sin 0x412FFFFF578B8D51) 0x3F800002BEBDF974)
+  assert (_f64_near (f64_cos 0x412FFFFF578B8D51) 0x3FEFFFBFFFAA0962)
+  assert (_f64_near (f64_sin 0x412FFFFF578B869B) 0x3F7FFFCFCDE752C4)
+  assert (_f64_near (f64_cos 0x412FFFFF578B869B) 0x3FEFFFC00080C8D3)
+  assert (_f64_near (f64_sin 0x412FF953DEE8DD1F) 0x3FE6A09E66804AE8)
+  assert (_f64_near (f64_cos 0x412FF953DEE8DD1F) 0x3FE6A09E667E2CB1)
+  assert (_f64_near (f64_sin 0x41139C6FD67805A7) 0xBFF0000000000000)
+  assert (_f64_near (f64_cos 0x41139C6FD67805A7) 0xBC8988EFE18FF83F)
+  assert (_f64_near (f64_sin 0x7506AC5B262CA1FF) 0x3FF0000000000000)
+  assert (_f64_near (f64_cos 0x7506AC5B262CA1FF) 0xBC214AE72E6BA22F)
+end
+
+test f64_sin_cos_special_values
+  negative_zero = 1 << 63
+  assert_eq (f64_sin negative_zero) negative_zero
+  assert_eq (f64_cos negative_zero) 0x3FF0000000000000
+  // The smallest f64 is its own sine.
+  assert_eq (f64_sin 1) 1
+  assert_eq (f64_cos 1) 0x3FF0000000000000
+  assert_eq (f64_is_nan (f64_sin 0x7FF0000000000000)) 1
+  assert_eq (f64_is_nan (f64_cos 0x7FF0000000000000)) 1
+  assert_eq (f64_is_nan (f64_sin 0xFFF0000000000000)) 1
+  assert_eq (f64_is_nan (f64_cos 0xFFF0000000000000)) 1
+  assert_eq (f64_is_nan (f64_sin 0x7FF8000000000000)) 1
+  assert_eq (f64_is_nan (f64_cos 0x7FF8000000000000)) 1
 end
 
 test f64_parse_decimal_and_specials
