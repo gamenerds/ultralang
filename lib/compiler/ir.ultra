@@ -164,9 +164,12 @@ struct __UComp
   str_count: i64
   intern_strs: i64
   struct_map: i64
-  struct_size: i64
+  struct_size: vec
   field_map: i64
   struct_count: i64
+  struct_field_lo: vec  // per struct: its first field in the sfield vectors
+  struct_laid: vec      // per struct: 1 when its layout is known, 2 while it is being worked out
+  enum_laid: vec
   tbuf: i64
   toff: ptr i64
   tlen: ptr i64
@@ -309,13 +312,13 @@ struct __UComp
   enum_names: i64
   enum_name_off: i64
   enum_name_len: i64
-  enum_var_off: i64
-  enum_var_cnt: i64
+  enum_var_off: vec
+  enum_var_cnt: vec
   enum_count: i64
-  enum_has_payload: i64
-  enum_size: i64
-  enum_align: i64
-  enum_max_arity: i64
+  enum_has_payload: vec
+  enum_size: vec
+  enum_align: vec
+  enum_max_arity: vec
   enum_niche_kind: i64
   evar_map: i64
   evar_names: i64
@@ -331,8 +334,8 @@ struct __UComp
   efield_ty_off: i64
   efield_ty_len: i64
   efield_kind: i64
-  efield_line: i64
-  efield_mod: i64
+  efield_line: vec
+  efield_mod: vec
   efield_count: i64
   m_kind: i64
   m_eid: i64
@@ -374,14 +377,13 @@ struct __UComp
   struct_name_off: i64
   struct_name_len: i64
   struct_is_repr_c: i64
-  struct_align: i64
+  struct_align: vec
   struct_req_align: i64
   struct_req_size: i64
   struct_flags: i64
   field_width: i64
   field_bit_info: i64
   field_is_volatile: i64
-  sfield_sids: i64
   sfield_names: i64
   sfield_name_off: i64
   sfield_name_len: i64
@@ -2248,6 +2250,9 @@ fn __u_is_literal_zero (c:__UComp, idx) effects(read)
   end
   return 0
 
+fn __u_fail (c:__UComp, msg:str) effects(read,write,alloc)
+  return __u_err c msg (str_len msg)
+
 fn __u_err_bytes (c:__UComp, msg:bytes) effects(read,write,alloc)
   return __u_err c (bytes_as_ptr msg) msg.len
 
@@ -4056,6 +4061,50 @@ fn __u_parse_type (c:__UComp, s_idx, e_idx) effects(read,write,alloc,trap)
   bytes_push_u8 em_ut '\''
   __u_err_bytes c em_ut
   return 0
+
+// Reads the name of a type at c.tpos, like `Pair` or `m.Pair`, and moves c.tpos behind it. An i64 is kind 23.
+fn __u_take_type (c:__UComp, end_pos) effects(read,write,alloc,trap)
+  s = c.tpos
+  if s >= end_pos || (__u_tok_kind c s) != 1; return __u_fail c "expected the name of a type"; end
+  e = s + 1
+  if e + 1 < end_pos && (__u_tok_eq c e "." 1) != 0 && (__u_tok_kind c (e + 1)) == 1; e += 2; end
+  c.tpos = e
+  return __u_parse_part_type c s e
+
+// 1, 2 or 3 when token `pos` is `size_of`, `align_of` or `offset_of`.
+fn __u_layout_word (c:__UComp, pos) effects(read)
+  if (__u_tok_eq c pos "size_of" 7) != 0 || (__u_tok_eq c pos "sizeof" 6) != 0; return 1; end
+  if (__u_tok_eq c pos "align_of" 8) != 0 || (__u_tok_eq c pos "alignof" 7) != 0; return 2; end
+  return if (__u_tok_eq c pos "offset_of" 9) != 0 || (__u_tok_eq c pos "offsetof" 8) != 0 then 3 else 0 end
+
+// The value of `size_of T`, `align_of T` or `offset_of(S, field)` at token `pos`; c.tpos ends up behind it.
+fn __u_layout_query (c:__UComp, pos, end_pos) effects(read,write,alloc,trap)
+  word = __u_layout_word c pos
+  paren = if pos + 1 < end_pos && (__u_tok_kind c (pos + 1)) == 3 then 1 else 0 end
+  c.tpos = pos + 1 + paren
+  k = __u_take_type c end_pos
+  if c.had_err != 0; return 0; end
+  sid = if (__u_is_struct_kind k) != 0 then (k - 100) else -1 end
+  if sid < 0 && (word == 3 || (k > -1000 && k != 17 && k != 21 && k != 23 && (__u_is_narrow_int_kind k) == 0))
+    return __u_fail c (if word == 3 then "offset_of expects a struct and a field" else "expected a struct, an enum or a type of numbers" end)
+  end
+  v = __u_kind_layout c k (if word == 2 then 1 else 0 end)
+  if c.had_err != 0; return 0; end
+  if word == 3
+    if c.tpos < end_pos && (__u_tok_eq c c.tpos "," 1) != 0; c.tpos = c.tpos + 1; end
+    f = c.tpos
+    if f >= end_pos || (__u_tok_kind c f) != 1; return __u_fail c "offset_of expects a struct and a field"; end
+    v = __u_field_off c sid (__u_tok_ptr c f) (__u_tok_len c f)
+    if v < 0; return __u_fail c "unknown field in offset_of"; end
+    bits = __u_field_bit_info c sid (__u_tok_ptr c f) (__u_tok_len c f)
+    if (bits & 255) != 0; __u_err c "offset_of cannot be applied to non-byte-aligned bitfield" 56; return 0; end
+    c.tpos = f + 1
+  end
+  if paren != 0
+    if c.tpos >= end_pos || (__u_tok_kind c c.tpos) != 4; return __u_fail c "missing ')'"; end
+    c.tpos = c.tpos + 1
+  end
+  return v
 
 fn __u_field_kind (c:__UComp, sid, fp, fl) effects(read,write,alloc)
   fk = bytes_new 32
@@ -8288,113 +8337,11 @@ fn __u_parse_atom_body (c:__UComp, end_pos, expression_head, inline_stop) effect
       __u_emit c 45 dst 37 1
       return __u_apply_postfix c dst (100 + sid) -1 end_pos 1
     end
-    if ((__u_tok_eq c pos "sizeof" 6) != 0 || (__u_tok_eq c pos "size_of" 7) != 0) && (map_has c.loc_map np nl) == 0 && (__u_sym_has c c.fn_map np nl) == 0
-      p_so = pos + 1
-      has_par_so = 0
-      if p_so < end_pos && (__u_tok_kind c p_so) == 3; has_par_so = 1; p_so += 1; end
-      p_so_start = p_so
-      sw_so = if p_so < end_pos then (__u_scalar_width_tok c p_so) else 0 end
-      if sw_so != 0
-        p_so += 1
-        if has_par_so != 0
-          if p_so >= end_pos || (__u_tok_kind c p_so) != 4
-            __u_err c "sizeof missing ')'" 18
-            return 0
-          end
-          p_so += 1
-        end
-        c.tpos = p_so
-        dst = __u_alloc_tmp c
-        __u_emit c 1 dst (__u_width_size sw_so) 0
-        c.last_expr_kind = 0; c.last_str_id = -1
-        return dst
-      end
-      si_so = array i64 2
-      __u_resolve_sym_tok c c.struct_map p_so end_pos si_so
+    if (__u_layout_word c pos) != 0 && (map_has c.loc_map np nl) == 0 && (__u_sym_has c c.fn_map np nl) == 0
+      lay_v = __u_layout_query c pos end_pos
       if c.had_err != 0; return 0; end
-      sid_so = si_so[0]
-      eid_so = -1
-      if sid_so < 0
-        __u_resolve_sym_tok c c.enum_map p_so_start end_pos si_so
-        if c.had_err != 0; return 0; end
-        eid_so = si_so[0]
-      end
-      if sid_so < 0 && eid_so < 0
-        __u_err c "unknown struct in sizeof" 24
-        return 0
-      end
-      p_so = si_so[1]
-      if has_par_so != 0
-        if p_so >= end_pos || (__u_tok_kind c p_so) != 4
-          __u_err c "sizeof missing ')'" 18
-          return 0
-        end
-        p_so += 1
-      end
-      c.tpos = p_so
       dst = __u_alloc_tmp c
-      if sid_so >= 0
-        ssv_so:vec = c.struct_size
-        __u_emit c 1 dst ssv_so[sid_so] 0
-      else
-        esz_so:vec = c.enum_size
-        __u_emit c 1 dst esz_so[eid_so] 0
-      end
-      c.last_expr_kind = 0; c.last_str_id = -1
-      return dst
-    end
-    if ((__u_tok_eq c pos "alignof" 7) != 0 || (__u_tok_eq c pos "align_of" 8) != 0) && (map_has c.loc_map np nl) == 0 && (__u_sym_has c c.fn_map np nl) == 0
-      p_ao = pos + 1
-      has_par_ao = 0
-      if p_ao < end_pos && (__u_tok_kind c p_ao) == 3; has_par_ao = 1; p_ao += 1; end
-      p_ao_start = p_ao
-      sw_ao = if p_ao < end_pos then (__u_scalar_width_tok c p_ao) else 0 end
-      if sw_ao != 0
-        p_ao += 1
-        if has_par_ao != 0
-          if p_ao >= end_pos || (__u_tok_kind c p_ao) != 4
-            __u_err c "alignof missing ')'" 19
-            return 0
-          end
-          p_ao += 1
-        end
-        c.tpos = p_ao
-        dst = __u_alloc_tmp c
-        __u_emit c 1 dst (__u_width_size sw_ao) 0
-        c.last_expr_kind = 0; c.last_str_id = -1
-        return dst
-      end
-      si_ao = array i64 2
-      __u_resolve_sym_tok c c.struct_map p_ao end_pos si_ao
-      if c.had_err != 0; return 0; end
-      sid_ao = si_ao[0]
-      eid_ao = -1
-      if sid_ao < 0
-        __u_resolve_sym_tok c c.enum_map p_ao_start end_pos si_ao
-        if c.had_err != 0; return 0; end
-        eid_ao = si_ao[0]
-      end
-      if sid_ao < 0 && eid_ao < 0
-        __u_err c "unknown struct in alignof" 25
-        return 0
-      end
-      p_ao = si_ao[1]
-      if has_par_ao != 0
-        if p_ao >= end_pos || (__u_tok_kind c p_ao) != 4
-          __u_err c "alignof missing ')'" 19
-          return 0
-        end
-        p_ao += 1
-      end
-      c.tpos = p_ao
-      dst = __u_alloc_tmp c
-      if sid_ao >= 0
-        sav_ao:vec = c.struct_align
-        __u_emit c 1 dst sav_ao[sid_ao] 0
-      else
-        eal_ao:vec = c.enum_align
-        __u_emit c 1 dst eal_ao[eid_ao] 0
-      end
+      __u_emit c 1 dst lay_v 0
       c.last_expr_kind = 0; c.last_str_id = -1
       return dst
     end
@@ -8536,48 +8483,6 @@ fn __u_parse_atom_body (c:__UComp, end_pos, expression_head, inline_stop) effect
       __u_emit c 45 dst 12 1
       c.last_expr_kind = 7000004; c.last_str_id = -1
       return __u_apply_postfix c dst 7000004 -1 end_pos 1
-    end
-    if ((__u_tok_eq c pos "offsetof" 8) != 0 || (__u_tok_eq c pos "offset_of" 9) != 0) && (map_has c.loc_map np nl) == 0 && (__u_sym_has c c.fn_map np nl) == 0
-      p_oo = pos + 1
-      has_par_oo = 0
-      if p_oo < end_pos && (__u_tok_kind c p_oo) == 3; has_par_oo = 1; p_oo += 1; end
-      si_oo = array i64 2
-      __u_resolve_sym_tok c c.struct_map p_oo end_pos si_oo
-      if c.had_err != 0; return 0; end
-      sid_oo = si_oo[0]
-      if sid_oo < 0
-        __u_err c "unknown struct in offsetof" 26
-        return 0
-      end
-      p_oo = si_oo[1]
-      if p_oo < end_pos && (__u_tok_kind c p_oo) == 5 && (__u_tok_eq c p_oo "," 1) != 0; p_oo += 1; end
-      if p_oo >= end_pos || (__u_tok_kind c p_oo) != 1
-        __u_err c "offsetof expects a field name" 29
-        return 0
-      end
-      foff_oo = __u_field_off c sid_oo (__u_tok_ptr c p_oo) (__u_tok_len c p_oo)
-      if foff_oo < 0
-        __u_err c "unknown field in offsetof" 25
-        return 0
-      end
-      binfo_oo = __u_field_bit_info c sid_oo (__u_tok_ptr c p_oo) (__u_tok_len c p_oo)
-      if binfo_oo != 0 && (binfo_oo & 255) != 0
-        __u_err c "offset_of cannot be applied to non-byte-aligned bitfield" 56
-        return 0
-      end
-      p_oo += 1
-      if has_par_oo != 0
-        if p_oo >= end_pos || (__u_tok_kind c p_oo) != 4
-          __u_err c "offsetof missing ')'" 20
-          return 0
-        end
-        p_oo += 1
-      end
-      c.tpos = p_oo
-      dst = __u_alloc_tmp c
-      __u_emit c 1 dst foff_oo 0
-      c.last_expr_kind = 0; c.last_str_id = -1
-      return dst
     end
     if (__u_tok_eq c pos "view" 4) != 0 && (map_has c.loc_map np nl) == 0 && (__u_sym_has c c.fn_map np nl) == 0
       is_cp_v = __u_is_call_paren c (pos + 1) end_pos
@@ -15698,174 +15603,7 @@ fn __u_eval_ct_atom (c:__UComp, end_pos, allow_fn) effects(read,write,alloc,trap
   if tk == 1
     np = __u_tok_ptr c pos
     nl = __u_tok_len c pos
-    if ((__u_tok_eq c pos "sizeof" 6) != 0 || (__u_tok_eq c pos "size_of" 7) != 0) && (map_has c.ct_var_map np nl) == 0 && (__u_sym_has c c.sconst_map np nl) == 0
-      p_so = pos + 1
-      has_par_so = 0
-      if p_so < end_pos && (__u_tok_kind c p_so) == 3; has_par_so = 1; p_so += 1; end
-      if p_so >= end_pos || (__u_tok_kind c p_so) != 1
-        __u_err c "sizeof expects a struct name" 28
-        return 0
-      end
-      sw_so_ct = __u_scalar_width_tok c p_so
-      if sw_so_ct != 0
-        p_so += 1
-        if has_par_so != 0
-          if p_so >= end_pos || (__u_tok_kind c p_so) != 4
-            __u_err c "sizeof missing ')'" 18
-            return 0
-          end
-          p_so += 1
-        end
-        c.tpos = p_so
-        return __u_width_size sw_so_ct
-      end
-      sid_so = -1
-      eid_so = -1
-      if p_so + 2 < end_pos && (__u_tok_kind c (p_so + 1)) == 5 && (__u_tok_eq c (p_so + 1) "." 1) != 0 && (__u_tok_kind c (p_so + 2)) == 1
-        tmid_so = __u_resolve_alias c (__u_tok_ptr c p_so) (__u_tok_len c p_so)
-        if tmid_so > 0
-          sid_so = __u_alias_sym_get c tmid_so c.struct_map (__u_tok_ptr c (p_so + 2)) (__u_tok_len c (p_so + 2)) -1
-          if sid_so < 0
-            eid_so = __u_alias_sym_get c tmid_so c.enum_map (__u_tok_ptr c (p_so + 2)) (__u_tok_len c (p_so + 2)) -1
-          end
-          p_so += 3
-        end
-      end
-      if sid_so < 0 && eid_so < 0
-        sid_so = __u_sym_get c c.struct_map (__u_tok_ptr c p_so) (__u_tok_len c p_so) -1
-        if sid_so < 0
-          eid_so = __u_sym_get c c.enum_map (__u_tok_ptr c p_so) (__u_tok_len c p_so) -1
-        end
-        p_so += 1
-      end
-      if sid_so < 0 && eid_so < 0
-        __u_err c "unknown struct in sizeof" 24
-        return 0
-      end
-      if has_par_so != 0
-        if p_so >= end_pos || (__u_tok_kind c p_so) != 4
-          __u_err c "sizeof missing ')'" 18
-          return 0
-        end
-        p_so += 1
-      end
-      c.tpos = p_so
-      if sid_so >= 0
-        ssv_so:vec = c.struct_size
-        return ssv_so[sid_so]
-      end
-      esz_so:vec = c.enum_size
-      return esz_so[eid_so]
-    end
-    if ((__u_tok_eq c pos "alignof" 7) != 0 || (__u_tok_eq c pos "align_of" 8) != 0) && (map_has c.ct_var_map np nl) == 0 && (__u_sym_has c c.sconst_map np nl) == 0
-      p_ao = pos + 1
-      has_par_ao = 0
-      if p_ao < end_pos && (__u_tok_kind c p_ao) == 3; has_par_ao = 1; p_ao += 1; end
-      if p_ao >= end_pos || (__u_tok_kind c p_ao) != 1
-        __u_err c "alignof expects a struct name" 29
-        return 0
-      end
-      sw_ao_ct = __u_scalar_width_tok c p_ao
-      if sw_ao_ct != 0
-        p_ao += 1
-        if has_par_ao != 0
-          if p_ao >= end_pos || (__u_tok_kind c p_ao) != 4
-            __u_err c "alignof missing ')'" 19
-            return 0
-          end
-          p_ao += 1
-        end
-        c.tpos = p_ao
-        return __u_width_size sw_ao_ct
-      end
-      sid_ao = -1
-      eid_ao = -1
-      if p_ao + 2 < end_pos && (__u_tok_kind c (p_ao + 1)) == 5 && (__u_tok_eq c (p_ao + 1) "." 1) != 0 && (__u_tok_kind c (p_ao + 2)) == 1
-        tmid_ao = __u_resolve_alias c (__u_tok_ptr c p_ao) (__u_tok_len c p_ao)
-        if tmid_ao > 0
-          sid_ao = __u_alias_sym_get c tmid_ao c.struct_map (__u_tok_ptr c (p_ao + 2)) (__u_tok_len c (p_ao + 2)) -1
-          if sid_ao < 0
-            eid_ao = __u_alias_sym_get c tmid_ao c.enum_map (__u_tok_ptr c (p_ao + 2)) (__u_tok_len c (p_ao + 2)) -1
-          end
-          p_ao += 3
-        end
-      end
-      if sid_ao < 0 && eid_ao < 0
-        sid_ao = __u_sym_get c c.struct_map (__u_tok_ptr c p_ao) (__u_tok_len c p_ao) -1
-        if sid_ao < 0
-          eid_ao = __u_sym_get c c.enum_map (__u_tok_ptr c p_ao) (__u_tok_len c p_ao) -1
-        end
-        p_ao += 1
-      end
-      if sid_ao < 0 && eid_ao < 0
-        __u_err c "unknown struct in alignof" 25
-        return 0
-      end
-      if has_par_ao != 0
-        if p_ao >= end_pos || (__u_tok_kind c p_ao) != 4
-          __u_err c "alignof missing ')'" 19
-          return 0
-        end
-        p_ao += 1
-      end
-      c.tpos = p_ao
-      if sid_ao >= 0
-        sav_ao:vec = c.struct_align
-        return sav_ao[sid_ao]
-      end
-      eal_ao:vec = c.enum_align
-      return eal_ao[eid_ao]
-    end
-    if ((__u_tok_eq c pos "offsetof" 8) != 0 || (__u_tok_eq c pos "offset_of" 9) != 0) && (map_has c.ct_var_map np nl) == 0 && (__u_sym_has c c.sconst_map np nl) == 0
-      p_oo = pos + 1
-      has_par_oo = 0
-      if p_oo < end_pos && (__u_tok_kind c p_oo) == 3; has_par_oo = 1; p_oo += 1; end
-      if p_oo >= end_pos || (__u_tok_kind c p_oo) != 1
-        __u_err c "offsetof expects: offsetof(Struct, field)" 41
-        return 0
-      end
-      sid_oo = -1
-      if p_oo + 2 < end_pos && (__u_tok_kind c (p_oo + 1)) == 5 && (__u_tok_eq c (p_oo + 1) "." 1) != 0 && (__u_tok_kind c (p_oo + 2)) == 1
-        tmid_oo = __u_resolve_alias c (__u_tok_ptr c p_oo) (__u_tok_len c p_oo)
-        if tmid_oo > 0
-          sid_oo = __u_alias_sym_get c tmid_oo c.struct_map (__u_tok_ptr c (p_oo + 2)) (__u_tok_len c (p_oo + 2)) -1
-          p_oo += 3
-        end
-      end
-      if sid_oo < 0
-        sid_oo = __u_sym_get c c.struct_map (__u_tok_ptr c p_oo) (__u_tok_len c p_oo) -1
-        p_oo += 1
-      end
-      if sid_oo < 0
-        __u_err c "unknown struct in offsetof" 26
-        return 0
-      end
-      if p_oo < end_pos && (__u_tok_kind c p_oo) == 5 && (__u_tok_eq c p_oo "," 1) != 0; p_oo += 1; end
-      if p_oo >= end_pos || (__u_tok_kind c p_oo) != 1
-        __u_err c "offsetof expects a field name" 29
-        return 0
-      end
-      foff_oo = __u_field_off c sid_oo (__u_tok_ptr c p_oo) (__u_tok_len c p_oo)
-      if foff_oo < 0
-        __u_err c "unknown field in offsetof" 25
-        return 0
-      end
-      binfo_ct = __u_field_bit_info c sid_oo (__u_tok_ptr c p_oo) (__u_tok_len c p_oo)
-      if binfo_ct != 0 && (binfo_ct & 255) != 0
-        __u_err c "offset_of cannot be applied to non-byte-aligned bitfield" 56
-        return 0
-      end
-      p_oo += 1
-      if has_par_oo != 0
-        if p_oo >= end_pos || (__u_tok_kind c p_oo) != 4
-          __u_err c "offsetof missing ')'" 20
-          return 0
-        end
-        p_oo += 1
-      end
-      c.tpos = p_oo
-      return foff_oo
-    end
+    if (__u_layout_word c pos) != 0 && (map_has c.ct_var_map np nl) == 0 && (__u_sym_has c c.sconst_map np nl) == 0; return __u_layout_query c pos end_pos; end
     if (__u_tok_eq c pos "abs" 3) != 0
       c.tpos = pos + 1
       v = __u_eval_ct_atom c end_pos allow_fn
@@ -16560,89 +16298,79 @@ fn __u_parse_enum_elems (c:__UComp, eid, start_i, next_val_box:i64[], close_mode
   end
   return 0
 
-fn __u_resolve_enum_layout (c:__UComp, target_eid) effects(read,write,alloc,trap)
-  saved_mod = c.cur_mod
-  saved_ln = c.cur_line
-  evo:vec = c.enum_var_off
-  evc:vec = c.enum_var_cnt
-  ehp:vec = c.enum_has_payload
+// Works out the kinds of the payloads and the size of enum `eid` when they are first needed.
+fn __u_layout_enum (c:__UComp, eid) effects(read,write,alloc,trap)
+  done = c.enum_laid
+  if done[eid] != 0; return 0; end
+  done[eid] = 1
   esz:vec = c.enum_size
   eal:vec = c.enum_align
-  ema:vec = c.enum_max_arity
   enk:vec = c.enum_niche_kind
+  esz[eid] = 8
+  eal[eid] = 8
+  enk[eid] = 0
+  if c.enum_has_payload[eid] == 0; return 0; end
+  saved_mod = c.cur_mod
+  saved_ln = c.cur_line
   evfo:vec = c.evar_f_off
   evfc:vec = c.evar_f_cnt
   efn:bytes = c.efield_names
   efto:vec = c.efield_ty_off
   eftl:vec = c.efield_ty_len
   efk:vec = c.efield_kind
-  efln:vec = c.efield_line
-  efm:vec = c.efield_mod
-  e_lo = if target_eid >= 0 then target_eid else 0 end
-  e_hi = if target_eid >= 0 then (target_eid + 1) else c.enum_count end
-  for eid in e_lo..e_hi
-    if ehp[eid] == 0
-      esz[eid] = 8
-      eal[eid] = 8
-      enk[eid] = 0
-      continue
-    end
-    voff = evo[eid]
-    vcnt = evc[eid]
-    unit_cnt = 0
-    single_handle_cnt = 0
-    for vi in 0..vcnt
-      vidx = voff + vi
-      fc = evfc[vidx]
-      fo = evfo[vidx]
-      if fc == 0
-        unit_cnt += 1
-        continue
-      end
-      for fi in 0..fc
-        efidx = fo + fi
-        c.cur_mod = efm[efidx]
-        c.cur_line = efln[efidx]
-        tl_ef = eftl[efidx]
-        fk = 0
-        if tl_ef > 0
-          c.intern_strs = 0
-          __u_tokenize c ((bytes_as_ptr efn) + efto[efidx]) tl_ef
-          if c.had_err != 0; c.cur_mod = saved_mod; c.cur_line = saved_ln; return 0; end
-          fk = __u_parse_type c 0 c.tcnt
-          if c.had_err != 0; c.cur_mod = saved_mod; c.cur_line = saved_ln; return 0; end
-          if fk == 0 && c.tcnt == 1 && (__u_tok_kind c 0) == 1
-            if (__u_tok_eq c 0 "i64" 3) == 0 && (__u_tok_eq c 0 "u64" 3) == 0 && (__u_tok_eq c 0 "ptr" 3) == 0
-              em = bytes_new 80
-              bytes_push em "unknown type '"
-              bytes_push em (__u_tok_ptr c 0) (__u_tok_len c 0)
-              bytes_push em "' in enum payload"
-              __u_err_bytes c em
-              c.cur_mod = saved_mod; c.cur_line = saved_ln
-              return 0
-            end
-          end
-          if fk >= 4000000 && fk < 5000000
-            __u_err c "fixed-size inline arrays [T; N] are not supported directly in payload enum variants" 83
-            c.cur_mod = saved_mod; c.cur_line = saved_ln
-            return 0
-          end
+  v_lo = c.enum_var_off[eid]
+  v_hi = v_lo + c.enum_var_cnt[eid]
+  unit_cnt = 0
+  ref_cnt = 0
+  for vidx in v_lo..v_hi
+    fo = evfo[vidx]
+    fc = evfc[vidx]
+    if fc == 0; unit_cnt += 1; end
+    for efidx in fo..(fo + fc)
+      c.cur_mod = c.efield_mod[efidx]
+      c.cur_line = c.efield_line[efidx]
+      tl_ef = eftl[efidx]
+      fk = 0
+      if tl_ef > 0
+        c.intern_strs = 0
+        __u_tokenize c ((bytes_as_ptr efn) + efto[efidx]) tl_ef
+        if c.had_err != 0; return 0; end
+        fk = __u_parse_type c 0 c.tcnt
+        if c.had_err != 0; return 0; end
+        if fk >= 4000000 && fk < 5000000
+          __u_err c "fixed-size inline arrays [T; N] are not supported directly in payload enum variants" 83
+          return 0
         end
-        efk[efidx] = fk
       end
-      if fc == 1
-        k0 = efk[fo]
-        is_nonnull_h = if k0 == 1 || k0 == 2 || k0 == 3 || (__u_is_struct_kind k0) != 0 || (__u_is_vec_kind k0) != 0 || (__u_is_map_kind k0) != 0 || (__u_is_payload_enum_kind c k0) != 0 then 1 else 0 end
-        if is_nonnull_h != 0; single_handle_cnt += 1; end
-      end
+      efk[efidx] = fk
     end
-    esz[eid] = 8 + ema[eid] * 8
-    eal[eid] = 8
-    enk[eid] = if vcnt == 2 && unit_cnt == 1 && single_handle_cnt == 1 then 1 else 0 end
+    if fc == 1
+      k0 = efk[fo]
+      if k0 == 1 || k0 == 2 || k0 == 3 || (__u_is_struct_kind k0) != 0 || (__u_is_vec_kind k0) != 0 || (__u_is_map_kind k0) != 0 || (__u_is_payload_enum_kind c k0) != 0; ref_cnt += 1; end
+    end
   end
+  esz[eid] = 8 + c.enum_max_arity[eid] * 8
+  enk[eid] = if v_hi - v_lo == 2 && unit_cnt == 1 && ref_cnt == 1 then 1 else 0 end
   c.cur_mod = saved_mod
   c.cur_line = saved_ln
   return 0
+
+// The size (what = 0) or alignment (1) of the type of kind `k`: a struct, an enum or a number. The line that is being read keeps its tokens.
+fn __u_kind_layout (c:__UComp, k, what) effects(read,write,alloc,trap)
+  sid = if (__u_is_struct_kind k) != 0 then (k - 100) else -1 end
+  eid = if k <= -1000 then (-1000 - k) else -1 end
+  if sid < 0 && eid < 0
+    return if k == 10 || k == 11 then 1 elif k == 12 || k == 13 then 2 elif k == 14 || k == 15 || k == 21 then 4 else 8 end
+  end
+  if (sid >= 0 && c.struct_laid[sid] == 0) || (eid >= 0 && c.enum_laid[eid] == 0)
+    to = c.toff; tl = c.tlen; tk = c.tkind; tv = c.tval; ta = c.tadj; tb = c.tbuf; tn = c.tcnt; tp = c.tpos; is_old = c.intern_strs
+    __u_tok_init c 64
+    if sid >= 0; __u_layout_struct c sid; else; __u_layout_enum c eid; end
+    c.toff = to; c.tlen = tl; c.tkind = tk; c.tval = tv; c.tadj = ta; c.tbuf = tb; c.tcnt = tn; c.tpos = tp; c.intern_strs = is_old
+    if c.had_err != 0; return 0; end
+  end
+  if sid >= 0; return if what == 0 then c.struct_size[sid] else c.struct_align[sid] end; end
+  return if what == 0 then c.enum_size[eid] else c.enum_align[eid] end
 
 fn __u_ct_block_delta (c:__UComp) effects(read)
   d = 0
@@ -18475,7 +18203,11 @@ fn __u_emit_implicit_return (c:__UComp, is_test) effects(read,write,alloc,trap)
   end
   return pc
 
-fn __u_record_sfield (c:__UComp, sid, np, nl, ty_ts, ty_te, ln) effects(read,write,alloc,trap)
+// The fields of struct `sid` are consecutive: from c.struct_field_lo[sid] up to this one.
+fn __u_struct_field_hi (c:__UComp, sid) effects(read)
+  return if sid + 1 < c.struct_count then c.struct_field_lo[sid + 1] else c.sfield_count end
+
+fn __u_record_sfield (c:__UComp, np, nl, ty_ts, ty_te, ln) effects(read,write,alloc,trap)
   pure_te = ty_te
   f_ral = 0
   f_roff = -1
@@ -18624,7 +18356,6 @@ fn __u_record_sfield (c:__UComp, sid, np, nl, ty_ts, ty_te, ln) effects(read,wri
       end
     end
   end
-  sfs:vec = c.sfield_sids
   sfn:bytes = c.sfield_names
   sfno:vec = c.sfield_name_off
   sfnl:vec = c.sfield_name_len
@@ -18640,7 +18371,6 @@ fn __u_record_sfield (c:__UComp, sid, np, nl, ty_ts, ty_te, ln) effects(read,wri
   sfal_v:vec = c.sfield_align
   sfln:vec = c.sfield_line
   sfm:vec = c.sfield_mod
-  vec_push sfs sid
   vec_push sfno sfn.len
   bytes_push sfn np nl
   vec_push sfnl nl
@@ -18664,10 +18394,22 @@ fn __u_record_sfield (c:__UComp, sid, np, nl, ty_ts, ty_te, ln) effects(read,wri
   c.sfield_count = c.sfield_count + 1
   return 0
 
-fn __u_resolve_struct_layout (c:__UComp, src_p, target_sid) effects(read,write,alloc,trap)
+// Works out the fields, the size and the alignment of struct `sid` when they are first needed, so types can be used before they are declared.
+fn __u_layout_struct (c:__UComp, sid) effects(read,write,alloc,trap)
+  done = c.struct_laid
+  if done[sid] == 1; return 0; end
+  if done[sid] == 2
+    em = bytes_new 96
+    bytes_push em "struct "
+    __u_append_kind_name c em (100 + sid)
+    bytes_push em " contains itself; a field with its address is `ptr "
+    __u_append_kind_name c em (100 + sid)
+    bytes_push_u8 em '`'
+    return __u_err_bytes c em
+  end
+  done[sid] = 2
   saved_mod = c.cur_mod
   saved_ln = c.cur_line
-  sfs:vec = c.sfield_sids
   sfn:bytes = c.sfield_names
   sfno:vec = c.sfield_name_off
   sfnl:vec = c.sfield_name_len
@@ -18692,243 +18434,233 @@ fn __u_resolve_struct_layout (c:__UComp, src_p, target_sid) effects(read,write,a
   few:vec = c.farr_elem_w
   fln:vec = c.farr_len
   fk_b = bytes_new 48
-  chk_off = vec_new 16
-  chk_sz = vec_new 16
-  s_lo = if target_sid >= 0 then target_sid else 0 end
-  s_hi = if target_sid >= 0 then (target_sid + 1) else c.struct_count end
-  for sid in s_lo..s_hi
-    repr_m = if sid < src_rc.len then src_rc[sid] else 0 end
-    req_al = if sid < sra.len then sra[sid] else 0 end
-    req_sz = if sid < srs.len then srs[sid] else 0 end
-    sflags = if sid < sfv.len then sfv[sid] else 0 end
-    is_trans = (sflags >> 1) & 1
-    cur_off = 0
-    max_al = 1
-    max_end = 0
-    f_cnt = 0
-    bf_unit_off = -1
-    bf_unit_sz = 0
-    bf_bit_pos = 0
-    vec_clear chk_off
-    vec_clear chk_sz
-    _lim_fi = c.sfield_count
-    for fi in 0.._lim_fi
-      if sfs[fi] != sid; continue; end
-      fp = (bytes_as_ptr sfn) + sfno[fi]
-      fl = sfnl[fi]
-      bytes_clear fk_b
-      bytes_push_i64 fk_b sid
-      bytes_push_u8 fk_b ':'
-      bytes_push fk_b fp fl
-      fkp = bytes_as_ptr fk_b
-      fkl = fk_b.len
-      fk = 0
-      sw = 0
-      sw_is_i64 = 0
-      tl_f = sftl[fi]
-      c.cur_mod = sfm[fi]
-      c.cur_line = sfln[fi]
-      if tl_f > 0
-        c.intern_strs = 0
-        __u_tokenize c ((bytes_as_ptr sfn) + sfto[fi]) tl_f
-        if c.had_err != 0; return 0; end
-        if c.tcnt > 0
-          sw = __u_scalar_width_tok c 0
-          if c.tcnt == 1 && (__u_tok_eq c 0 "i64" 3) != 0; sw_is_i64 = 1; end
-          if c.tcnt == 1 && sw != 0
-            fk = if (__u_tok_eq c 0 "f64" 3) != 0 then 17 elif sw == 9 then 21 else (__u_width_to_narrow_kind sw) end
-          else
-            fk = __u_parse_type c 0 c.tcnt
-            if c.had_err != 0; return 0; end
-          end
-        end
-      end
-      map_set_i64 c.field_kind fkp fkl fk
-      f_ral = sfra[fi]
-      f_roff = sfro[fi]
-      f_bw = sfbw[fi]
-      f_vol = sfvol[fi]
-      if f_bw > 0
-        if is_trans != 0
-          __u_err c "struct(transparent) cannot contain a bitfield" 45
-          return 0
-        end
-        if f_ral != 0 || f_roff >= 0
-          __u_err c "bitfield cannot have align(N) or @ offset" 41
-          return 0
-        end
-        if sw < 1 || sw > 7 || fk == 17 || fk == 21 || fk >= 4000000
-          __u_err c "bitfield type must be an integer scalar (u8..i64)" 49
-          return 0
-        end
-        fsz = __u_width_size sw
-        unit_bits = fsz * 8
-        if f_bw > unit_bits
-          __u_err c "bitfield width exceeds integer type width" 41
-          return 0
-        end
-        fal = if repr_m == 2 then 1 else fsz end
-        load_w = if fsz == 1 then 1 elif fsz == 2 then 3 elif fsz == 4 then 5 else 7 end
-        is_sig_bf = if sw == 2 || sw == 4 || sw == 6 || sw_is_i64 != 0 then 1 else 0 end
-        off = 0
-        bit_off = 0
-        if bf_unit_off >= 0 && bf_unit_sz == fsz && (bf_bit_pos + f_bw) <= unit_bits
-          off = bf_unit_off
-          bit_off = bf_bit_pos
-          bf_bit_pos += f_bw
+  repr_m = if sid < src_rc.len then src_rc[sid] else 0 end
+  req_al = if sid < sra.len then sra[sid] else 0 end
+  req_sz = if sid < srs.len then srs[sid] else 0 end
+  sflags = if sid < sfv.len then sfv[sid] else 0 end
+  is_trans = (sflags >> 1) & 1
+  cur_off = 0
+  max_al = 1
+  max_end = 0
+  f_cnt = 0
+  bf_unit_off = -1
+  bf_unit_sz = 0
+  bf_bit_pos = 0
+  placed = 0
+  f_lo = c.struct_field_lo[sid]
+  f_hi = __u_struct_field_hi c sid
+  for fi in f_lo..f_hi
+    fp = (bytes_as_ptr sfn) + sfno[fi]
+    fl = sfnl[fi]
+    bytes_clear fk_b
+    bytes_push_i64 fk_b sid
+    bytes_push_u8 fk_b ':'
+    bytes_push fk_b fp fl
+    fkp = bytes_as_ptr fk_b
+    fkl = fk_b.len
+    fk = 0
+    sw = 0
+    sw_is_i64 = 0
+    tl_f = sftl[fi]
+    c.cur_mod = sfm[fi]
+    c.cur_line = sfln[fi]
+    if tl_f > 0
+      c.intern_strs = 0
+      __u_tokenize c ((bytes_as_ptr sfn) + sfto[fi]) tl_f
+      if c.had_err != 0; return 0; end
+      if c.tcnt > 0
+        sw = __u_scalar_width_tok c 0
+        if c.tcnt > 1; sw = 0; end
+        if (__u_tok_eq c 0 "i64" 3) != 0; sw_is_i64 = 1; end
+        if sw != 0
+          fk = if (__u_tok_eq c 0 "f64" 3) != 0 then 17 elif sw == 9 then 21 else (__u_width_to_narrow_kind sw) end
         else
-          if fal > 1
-            cur_off = (cur_off + fal - 1) & (0 - fal)
-          end
-          off = cur_off
-          cur_off += fsz
-          bf_unit_off = off
-          bf_unit_sz = fsz
-          bf_bit_pos = f_bw
-          bit_off = 0
-          vec_push chk_off off
-          vec_push chk_sz fsz
+          fk = __u_parse_type c 0 c.tcnt
+          if c.had_err != 0; return 0; end
         end
-        binfo = (is_sig_bf << 16) | (f_bw << 8) | bit_off
-        map_set_i64 c.field_map fkp fkl off
-        map_set_i64 c.field_width fkp fkl load_w
-        map_set_i64 c.field_bit_info fkp fkl binfo
-        map_set_i64 c.field_is_volatile fkp fkl f_vol
-        sfbo[fi] = bit_off
-        sfo_v[fi] = off
-        sfsz_v[fi] = fsz
-        sfal_v[fi] = fal
-        if fal > max_al; max_al = fal; end
-        if (off + fsz) > max_end; max_end = off + fsz; end
-        f_cnt += 1
-        continue
       end
-      bf_unit_off = -1
-      bf_unit_sz = 0
-      bf_bit_pos = 0
-      map_set_i64 c.field_bit_info fkp fkl 0
-      sfbo[fi] = 0
-      fw = if repr_m != 0 then 7 else 0 end
-      fsz = 8
-      fal = 8
-      if fk >= 4000000 && fk < 5000000
-        aid = fk - 4000000
-        ew_a = few[aid]
-        al_a = fln[aid]
-        esz_a = __u_width_size ew_a
-        fw = 8
-        fsz = esz_a * al_a
-        fal = esz_a
-      elif repr_m != 0 && (__u_is_struct_kind fk) != 0 && (fk - 100) < src_rc.len && src_rc[fk - 100] != 0
-        sub_s = fk - 100
-        fw = 8
-        fsz = ssv[sub_s]
-        fal = sav[sub_s]
-      elif (sw >= 1 && sw <= 6) || sw == 9
-        fw = if sw == 9 then 5 else sw end
-        fsz = __u_width_size sw
-        fal = fsz
-      end
-      if repr_m == 2; fal = 1; end
-      if is_trans != 0 && (f_ral != 0 || f_roff >= 0)
-        __u_err c "struct(transparent) fields cannot have align(N) or @ offset" 59
+    end
+    map_set_i64 c.field_kind fkp fkl fk
+    f_ral = sfra[fi]
+    f_roff = sfro[fi]
+    f_bw = sfbw[fi]
+    f_vol = sfvol[fi]
+    if f_bw > 0
+      if is_trans != 0
+        __u_err c "struct(transparent) cannot contain a bitfield" 45
         return 0
       end
-      if f_ral != 0 && f_ral > fal
-        fal = f_ral
+      if f_ral != 0 || f_roff >= 0
+        __u_err c "bitfield cannot have align(N) or @ offset" 41
+        return 0
       end
+      if sw < 1 || sw > 7 || fk == 17 || fk == 21 || fk >= 4000000
+        __u_err c "bitfield type must be an integer scalar (u8..i64)" 49
+        return 0
+      end
+      fsz = __u_width_size sw
+      unit_bits = fsz * 8
+      if f_bw > unit_bits
+        __u_err c "bitfield width exceeds integer type width" 41
+        return 0
+      end
+      fal = if repr_m == 2 then 1 else fsz end
+      load_w = if fsz == 1 then 1 elif fsz == 2 then 3 elif fsz == 4 then 5 else 7 end
+      is_sig_bf = if sw == 2 || sw == 4 || sw == 6 || sw_is_i64 != 0 then 1 else 0 end
       off = 0
-      if f_roff >= 0
-        if repr_m != 0
-          __u_err c "@ offset cannot be combined with struct C" 41
-          return 0
-        end
-        if f_ral != 0 && (f_roff & (f_ral - 1)) != 0
-          __u_err c "field @ offset is not aligned to field align(N)" 47
-          return 0
-        end
-        off = f_roff
-        if (off + fsz) > cur_off
-          cur_off = off + fsz
-        end
+      bit_off = 0
+      if bf_unit_off >= 0 && bf_unit_sz == fsz && (bf_bit_pos + f_bw) <= unit_bits
+        off = bf_unit_off
+        bit_off = bf_bit_pos
+        bf_bit_pos += f_bw
       else
         if fal > 1
           cur_off = (cur_off + fal - 1) & (0 - fal)
         end
         off = cur_off
         cur_off += fsz
+        bf_unit_off = off
+        bf_unit_sz = fsz
+        bf_bit_pos = f_bw
+        bit_off = 0
       end
-      if f_vol != 0 && fw == 8
-        __u_err c "volatile is only supported on scalar and bitfield struct fields" 63
-        return 0
-      end
-      if fw == 0 && ((off & 7) != 0 || f_vol != 0)
-        fw = 7
-      end
+      binfo = (is_sig_bf << 16) | (f_bw << 8) | bit_off
       map_set_i64 c.field_map fkp fkl off
-      map_set_i64 c.field_width fkp fkl fw
+      map_set_i64 c.field_width fkp fkl load_w
+      map_set_i64 c.field_bit_info fkp fkl binfo
       map_set_i64 c.field_is_volatile fkp fkl f_vol
+      sfbo[fi] = bit_off
       sfo_v[fi] = off
       sfsz_v[fi] = fsz
       sfal_v[fi] = fal
-      vec_push chk_off off
-      vec_push chk_sz fsz
       if fal > max_al; max_al = fal; end
       if (off + fsz) > max_end; max_end = off + fsz; end
       f_cnt += 1
+      continue
     end
-    if is_trans != 0
-      if f_cnt != 1
-        __u_err c "struct(transparent) requires exactly one field" 46
+    bf_unit_off = -1
+    bf_unit_sz = 0
+    bf_bit_pos = 0
+    map_set_i64 c.field_bit_info fkp fkl 0
+    sfbo[fi] = 0
+    fw = if repr_m != 0 then 7 else 0 end
+    fsz = 8
+    fal = 8
+    if fk >= 4000000 && fk < 5000000
+      aid = fk - 4000000
+      ew_a = few[aid]
+      al_a = fln[aid]
+      esz_a = __u_width_size ew_a
+      fw = 8
+      fsz = esz_a * al_a
+      fal = esz_a
+    elif repr_m != 0 && (__u_is_struct_kind fk) != 0 && (fk - 100) < src_rc.len && src_rc[fk - 100] != 0
+      sub_s = fk - 100
+      __u_layout_struct c sub_s
+      if c.had_err != 0; return 0; end
+      fw = 8
+      fsz = ssv[sub_s]
+      fal = sav[sub_s]
+    elif (sw >= 1 && sw <= 6) || sw == 9
+      fw = if sw == 9 then 5 else sw end
+      fsz = __u_width_size sw
+      fal = fsz
+    end
+    if repr_m == 2; fal = 1; end
+    if is_trans != 0 && (f_ral != 0 || f_roff >= 0)
+      __u_err c "struct(transparent) fields cannot have align(N) or @ offset" 59
+      return 0
+    end
+    if f_ral != 0 && f_ral > fal
+      fal = f_ral
+    end
+    off = 0
+    if f_roff >= 0
+      if repr_m != 0
+        __u_err c "@ offset cannot be combined with struct C" 41
         return 0
       end
-      sav[sid] = max_al
-      ssv[sid] = if max_end > 0 then max_end else 1 end
+      if f_ral != 0 && (f_roff & (f_ral - 1)) != 0
+        __u_err c "field @ offset is not aligned to field align(N)" 47
+        return 0
+      end
+      placed = 1
+      off = f_roff
+      if (off + fsz) > cur_off
+        cur_off = off + fsz
+      end
     else
-      chk_n = chk_off.len
-      if chk_n > 1
-        for i_ov in 0..chk_n
-          oi = chk_off[i_ov]
-          ei = oi + chk_sz[i_ov]
-          for j_ov in (i_ov + 1)..chk_n
-            oj = chk_off[j_ov]
-            ej = oj + chk_sz[j_ov]
-            if oi < ej && oj < ei
-              __u_err c "overlapping struct fields" 25
-              return 0
-            end
+      if fal > 1
+        cur_off = (cur_off + fal - 1) & (0 - fal)
+      end
+      off = cur_off
+      cur_off += fsz
+    end
+    if f_vol != 0 && fw == 8
+      __u_err c "volatile is only supported on scalar and bitfield struct fields" 63
+      return 0
+    end
+    if fw == 0 && ((off & 7) != 0 || f_vol != 0)
+      fw = 7
+    end
+    map_set_i64 c.field_map fkp fkl off
+    map_set_i64 c.field_width fkp fkl fw
+    map_set_i64 c.field_is_volatile fkp fkl f_vol
+    sfo_v[fi] = off
+    sfsz_v[fi] = fsz
+    sfal_v[fi] = fal
+    if fal > max_al; max_al = fal; end
+    if (off + fsz) > max_end; max_end = off + fsz; end
+    f_cnt += 1
+  end
+  if is_trans != 0
+    if f_cnt != 1
+      __u_err c "struct(transparent) requires exactly one field" 46
+      return 0
+    end
+    sav[sid] = max_al
+    ssv[sid] = if max_end > 0 then max_end else 1 end
+  else
+    if placed != 0
+      for fa in f_lo..f_hi
+        for fb in (fa + 1)..f_hi
+          if sfbw[fa] > 0 && sfbw[fb] > 0; continue; end
+          if sfo_v[fa] < sfo_v[fb] + sfsz_v[fb] && sfo_v[fb] < sfo_v[fa] + sfsz_v[fa]
+            __u_err c "overlapping struct fields" 25
+            return 0
           end
         end
       end
-      final_al = max_al
-      if req_al > final_al; final_al = req_al; end
-      if repr_m == 0 && f_cnt == 0 && req_al == 0; final_al = 8; end
-      nat_sz = 0
-      if repr_m == 2 && req_al == 0
-        nat_sz = if max_end > 0 then max_end else 1 end
-      else
-        pad_end = if final_al > 1 then ((max_end + final_al - 1) & (0 - final_al)) else max_end end
-        nat_sz = if pad_end > 0 then pad_end elif repr_m != 0 then 1 else 8 end
+    end
+    final_al = max_al
+    if req_al > final_al; final_al = req_al; end
+    if repr_m == 0 && f_cnt == 0 && req_al == 0; final_al = 8; end
+    nat_sz = 0
+    if repr_m == 2 && req_al == 0
+      nat_sz = if max_end > 0 then max_end else 1 end
+    else
+      pad_end = if final_al > 1 then ((max_end + final_al - 1) & (0 - final_al)) else max_end end
+      nat_sz = if pad_end > 0 then pad_end elif repr_m != 0 then 1 else 8 end
+    end
+    if req_sz > 0
+      if req_sz < max_end
+        __u_err c "struct fields exceed declared size(N)" 37
+        return 0
       end
-      if req_sz > 0
-        if req_sz < max_end
-          __u_err c "struct fields exceed declared size(N)" 37
-          return 0
-        end
-        if final_al > 1 && (req_sz & (final_al - 1)) != 0
-          __u_err c "struct size(N) must be a multiple of struct alignment" 53
-          return 0
-        end
-        sav[sid] = final_al
-        ssv[sid] = req_sz
-      else
-        sav[sid] = final_al
-        ssv[sid] = nat_sz
+      if final_al > 1 && (req_sz & (final_al - 1)) != 0
+        __u_err c "struct size(N) must be a multiple of struct alignment" 53
+        return 0
       end
+      sav[sid] = final_al
+      ssv[sid] = req_sz
+    else
+      sav[sid] = final_al
+      ssv[sid] = nat_sz
     end
   end
   c.cur_mod = saved_mod
   c.cur_line = saved_ln
+  done[sid] = 1
   return 0
 
 fn __u_build_struct_layout_buf (c:__UComp) -> bytes effects(read,write,alloc)
@@ -18941,7 +18673,6 @@ fn __u_build_struct_layout_buf (c:__UComp) -> bytes effects(read,write,alloc)
   src_rc:vec = c.struct_is_repr_c
   slv:vec = c.struct_is_linear
   sfv:vec = c.struct_flags
-  sfs:vec = c.sfield_sids
   sfn:bytes = c.sfield_names
   sfno:vec = c.sfield_name_off
   sfnl:vec = c.sfield_name_len
@@ -18955,7 +18686,6 @@ fn __u_build_struct_layout_buf (c:__UComp) -> bytes effects(read,write,alloc)
   sfsz_v:vec = c.sfield_size
   sfal_v:vec = c.sfield_align
   n_st = c.struct_count
-  n_sf = c.sfield_count
   for sid in 0..n_st
     bytes_push out "layout struct "
     if sid < sno.len && snl[sid] > 0
@@ -18988,8 +18718,7 @@ fn __u_build_struct_layout_buf (c:__UComp) -> bytes effects(read,write,alloc)
     bytes_push_i64 out sav[sid]
     bytes_push out ")\n"
     prev_end = 0
-    for fi in 0..n_sf
-      if sfs[fi] != sid; continue; end
+    for fi in c.struct_field_lo[sid]..(__u_struct_field_hi c sid)
       foff = sfo_v[fi]
       fsz = sfsz_v[fi]
       fal = sfal_v[fi]
@@ -19924,7 +19653,6 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
   c.field_width = map_new
   c.field_bit_info = map_new
   c.field_is_volatile = map_new
-  c.sfield_sids = vec_new 64
   c.sfield_names = bytes_new 256
   c.sfield_name_off = vec_new 64
   c.sfield_name_len = vec_new 64
@@ -19993,6 +19721,9 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
   c.struct_size = vec_new 16
   c.field_map = map_new
   c.struct_count = 0
+  c.struct_field_lo = vec_new 16
+  c.struct_laid = vec_new 16
+  c.enum_laid = vec_new 8
   __u_tok_init c 256
   c.tcnt = 0
   c.tpos = 0
@@ -20143,11 +19874,7 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
           __u_proto_finish c in_proto proto_v_start proto_v_cnt
           in_proto = -1; proto_v_cnt = 0
         end
-        if in_struct >= 0
-          ssv_m:vec = c.struct_size
-          ssv_m[in_struct] = if s_fields > 0 then (s_fields << 3) else 8 end
-          in_struct = -1; s_fields = 0
-        end
+        in_struct = -1; s_fields = 0
         in_enum = -1; in_enum_brace = 0; in_skip = 0
       end
       if (__u_parse_mod_directive c lp ll ln 1) != 0
@@ -20246,21 +19973,15 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
     end
     if in_enum >= 0
       if in_enum_brace == 0 && (__u_tok_eq c 0 "end" 3) != 0
-        __u_resolve_enum_layout c in_enum
-        if c.had_err != 0; return c; end
         in_enum = -1
         continue
       end
       if in_enum_brace == 0 && (__u_is_top_decl c) != 0
-        __u_resolve_enum_layout c in_enum
-        if c.had_err != 0; return c; end
         in_enum = -1
       else
         done_e = __u_parse_enum_elems c in_enum 0 enum_next_v in_enum_brace
         if c.had_err != 0; return c; end
         if done_e != 0
-          __u_resolve_enum_layout c in_enum
-          if c.had_err != 0; return c; end
           in_enum = -1
           in_enum_brace = 0
         end
@@ -20336,15 +20057,11 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
     end
     if in_struct >= 0
       if (__u_tok_eq c 0 "end" 3) != 0
-        __u_resolve_struct_layout c src_p in_struct
-        if c.had_err != 0; return c; end
         in_struct = -1
         s_fields = 0
         continue
       end
       if (__u_is_top_decl c) != 0
-        __u_resolve_struct_layout c src_p in_struct
-        if c.had_err != 0; return c; end
         in_struct = -1
         s_fields = 0
         c.intern_strs = 0
@@ -20369,7 +20086,7 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
             ty_ts_f = 2
             ty_te_f = c.tcnt
           end
-          __u_record_sfield c in_struct (__u_tok_ptr c 0) (__u_tok_len c 0) ty_ts_f ty_te_f ln
+          __u_record_sfield c (__u_tok_ptr c 0) (__u_tok_len c 0) ty_ts_f ty_te_f ln
           if c.had_err != 0; return c; end
           s_fields += 1
         end
@@ -20527,6 +20244,7 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
       vec_push eal_e 8
       vec_push ema_e 0
       vec_push enk_e 0
+      vec_push c.enum_laid 0
       c.enum_count = eid + 1
       enum_next_v[0] = 0
       if c.tcnt >= 3 && (__u_tok_kind c 2) == 5 && (__u_tok_eq c 2 "{" 1) != 0
@@ -20535,9 +20253,6 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
         if done_e == 0
           in_enum = eid
           in_enum_brace = 1
-        else
-          __u_resolve_enum_layout c eid
-          if c.had_err != 0; return c; end
         end
       elif c.tcnt >= 3 && (__u_tok_kind c 2) == 3
         done_e = __u_parse_enum_elems c eid 3 enum_next_v 2
@@ -20545,9 +20260,6 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
         if done_e == 0
           in_enum = eid
           in_enum_brace = 2
-        else
-          __u_resolve_enum_layout c eid
-          if c.had_err != 0; return c; end
         end
       elif c.tcnt >= 4 && (__u_tok_kind c 2) == 5 && (__u_tok_eq c 2 "=" 1) != 0
         __u_parse_enum_elems c eid 3 enum_next_v 0
@@ -20642,6 +20354,8 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
         vec_push sra_p st_req_al
         vec_push srs_p st_req_sz
         vec_push sfv_p st_flags
+        vec_push c.struct_field_lo c.sfield_count
+        vec_push c.struct_laid 0
         c.struct_count = sid + 1
         st_lp_i = st_name_i + 1
         if st_is_inl != 0
@@ -20692,14 +20406,12 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
                   ty_te_s = ti
                 end
               end
-              __u_record_sfield c sid fnp_s fnl_s ty_ts_s ty_te_s ln
+              __u_record_sfield c fnp_s fnl_s ty_ts_s ty_te_s ln
               if c.had_err != 0; return c; end
             else
               ti += 1
             end
           end
-          __u_resolve_struct_layout c src_p sid
-          if c.had_err != 0; return c; end
           s_fields = 0
         else
           in_struct = sid
@@ -21088,31 +20800,23 @@ fn __u_compile_mode_ex (src_p, src_l, err_buf, status_p, status_l, deny_legacy) 
     in_proto = -1
     proto_v_cnt = 0
   end
-  if in_struct >= 0
-    __u_resolve_struct_layout c src_p in_struct
-    if c.had_err != 0; return c; end
-    in_struct = -1
-    s_fields = 0
-  end
-  if in_enum >= 0
-    __u_resolve_enum_layout c in_enum
-    if c.had_err != 0; return c; end
-    in_enum = -1
-    in_enum_brace = 0
-  end
 
   if status_l > 0 && observed < 0
     msg = "missing transaction status register"
     __u_err c msg (str_len msg)
     return c
   end
-  if c.struct_count > 0
-    __u_resolve_struct_layout c src_p -1
+  lay = 0
+  while lay < c.struct_count
+    __u_layout_struct c lay
     if c.had_err != 0; return c; end
+    lay += 1
   end
-  if c.enum_count > 0
-    __u_resolve_enum_layout c -1
+  lay = 0
+  while lay < c.enum_count
+    __u_layout_enum c lay
     if c.had_err != 0; return c; end
+    lay += 1
   end
   if c.pvar_count > 0
     __u_resolve_pvar_kinds c

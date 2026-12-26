@@ -291,7 +291,7 @@ test phase_c_negative_compile_errors
 
   // 4. Unknown field in offsetof
   s4 = "struct C H\n  a: u8\nend\nfn main () effects(io)\n  return offsetof(H, nope)\nend\n"
-  assert_eq(compile_err_contains(s4, "unknown field in offsetof"), 1)
+  assert_eq(compile_err_contains(s4, "unknown field in offset_of"), 1)
 
   // 5. Direct assign to inline fixed array
   s5 = "struct C H\n  a: [u8; 4]\nend\nfn main () effects(io)\n  h: @ptr(H) = buf_alloc(4)\n  h.a = 0\n  return 0\nend\n"

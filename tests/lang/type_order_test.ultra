@@ -1,0 +1,92 @@
+// A type can be used before it is declared: its layout is worked out when it is first needed.
+
+use compiler
+
+struct Folder
+  name:str
+  files:Vec<File>
+  state:State
+end
+
+struct File
+  size:i64
+  parent:Folder
+end
+
+enum State
+  Closed
+  Open(File)
+end
+
+struct C Packet
+  head:PacketHead
+  crc:u32
+  extra:[u16; size_of(PacketTail) / 2]
+end
+
+struct C PacketTail (a:i64, b:u16)
+struct C PacketHead (kind:u8, len:u8)
+
+const TAIL = size_of PacketTail
+
+test types_that_refer_to_each_other
+  root = alloc Folder
+  root.name = "root"
+  root.files = vec_new<File>
+  f = alloc File
+  f.size = 7
+  f.parent = root
+  vec_push root.files f
+  root.state = State.Open(f)
+  assert_eq root.files[0].parent.name "root"
+  size = match root.state
+    Open(g) => g.size
+    _ => -1
+  end
+  assert_eq size 7
+end
+
+test c_structs_inside_c_structs_that_come_first
+  assert_eq (size_of PacketHead) 2
+  assert_eq TAIL 16
+  assert_eq (offset_of Packet crc) 4
+  assert_eq (offset_of Packet extra) 8
+  assert_eq (size_of Packet) 24
+end
+
+struct Views
+  bytes8:u8[]
+  words:i32[]
+  floats:f32[]
+  last:u8
+end
+
+test a_field_holds_the_whole_address_of_an_array
+  v = alloc Views
+  v.bytes8 = array u8 8
+  v.words = array i32 8
+  v.floats = array f32 8
+  v.last = 9
+  b = v.bytes8; b[3] = 200
+  w = v.words; w[3] = -70000
+  f = v.floats; f[3] = f32_from_f64 1.5
+  assert_eq v.bytes8[3] 200
+  assert_eq v.words[3] -70000
+  assert_eq (f64_from_f32 v.floats[3]) 1.5
+  assert_eq v.last 9
+  assert_eq (size_of Views) 32
+end
+
+fn layout_error (src:str) -> bytes effects(io,state)
+  u = ultra_new
+  if (ultra_compile u src.ptr src.len) != 0; return fmt "compiled"; end
+  return u.err_buf
+end
+
+test layouts_that_are_errors
+  assert_eq (layout_error "struct C A (next:A, n:i64)\n") "line 1: struct A contains itself; a field with its address is `ptr A`"
+  assert_eq (layout_error "struct C A\n  b:B\nend\nstruct C B\n  a:A\nend\n") "line 5: struct A contains itself; a field with its address is `ptr A`"
+  assert_eq (layout_error "struct A (b:B)\nstruct D (n:i64)\n") "line 1: unknown type 'B'"
+  assert_eq (layout_error "enum E\n  X(B)\n  Y\nend\n") "line 2: unknown type 'B'"
+  assert_eq (layout_error "fn main () effects(io)\n  println (size_of str)\nend\n") "line 2: expected a struct, an enum or a type of numbers"
+end
