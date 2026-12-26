@@ -3,7 +3,7 @@ use ./path
 // The engine emits a bounded array of camera and object snapshots.
 // A still and the editor use one snapshot. A movie integrates up to
 // sixteen, all sampled from the project without editing the playhead.
-const SHOT_HEADER = 16
+const SHOT_HEADER = 28
 const SHOT_PART = 20
 const SHOT_WORDS = SHOT_HEADER+SHOT_PART*STUDIO_SLOTS
 
@@ -23,6 +23,8 @@ struct ShotCamera
   grid: i64
   quality: i64
   row: ptr i32
+  // Optional snapshot of the keyed header when a user takes manual control.
+  manual: ptr i32
 end
 
 fn shot_camera () -> ShotCamera effects(alloc)
@@ -95,9 +97,10 @@ fn shot_write (c:ShotCamera, d:StudioDocument, width, height, output:ptr i32, ca
   if c.aperture < -1 || c.aperture > 32000; return 0; end
   slices = if c.shutter then OPTIC_SLICES else 1 end
   if capacity < SHOT_WORDS*slices; return 0; end
+  center = d.frame*256+c.subframe
   for i in 0..slices
     offset = optic_offset_rate i slices c.shutter c.fps
-    t = d.frame*256+c.subframe+offset
+    t = center+offset
     p = ptr_cast(i32,output+i*SHOT_WORDS*4)
     p[0] = width
     p[1] = height
@@ -107,16 +110,31 @@ fn shot_write (c:ShotCamera, d:StudioDocument, width, height, output:ptr i32, ca
     p[10] = c.lens
     p[11] = t
     p[12] = slices
+    for k in 16..SHOT_HEADER; p[k] = 0; end
     if c.move == 1 && c.lens && d.camera_count
-      if !(shot_path d p (d.frame*256+c.subframe) t); return 0; end
+      if !(shot_path d p center t); return 0; end
       if c.aperture >= 0; p[13] = c.aperture; end
       if c.focus; p[14] = c.focus; end
     else
       shot_camera_pose c p t
       p[13] = c.aperture
       p[14] = c.focus
+      if !c.lens && c.manual != 0 && c.manual[19] > 0
+        // Keep fractional pose, optical settings and lighting. Only the
+        // whole-unit orbit and distance controls have changed.
+        p[4] = c.yaw*OPTIC_UNIT
+        p[5] = c.pitch*OPTIC_UNIT
+        for k in 4..8
+          p[k] += ((c.manual[k]+2048)&4095)-2048
+        end
+        p[10] = c.manual[10]
+        p[13] = c.manual[13]
+        p[14] = c.manual[14]
+        mem_copy (p+16*4) (c.manual+16*4) (STUDIO_OPTICS_ROW*4)
+      end
     end
     p[15] = 0
+    if d.optics_count; t = shot_actor_time d center t; end
     count = 0
     for id in 0..STUDIO_SLOTS
       o = document_object d id
@@ -268,4 +286,59 @@ test shot_cut_excludes_the_other_camera_from_all_shutter_slices
     assert (p[i*SHOT_WORDS+14] > 270)
   end
   assert (p[15*SHOT_WORDS+4] > p[4])
+end
+
+test shot_baked_cut_preserves_actor_pose_and_color
+  d = document_create
+  o = document_object d (document_add d STUDIO_SPHERE)
+  v = ptr_cast(i32, buf_alloc (STUDIO_OPTICS_ROW*4))
+  mem_set v 0 (STUDIO_OPTICS_ROW*4)
+  v[3] = 35000
+  assert document_begin d
+  for frame in 0..4
+    o.x = frame*40 + (if frame >= 2 then 820 else 0 end)
+    o.rgb = if frame < 2 then 0x0000ff else 0xff0000 end
+    assert doc_key o frame
+    curve = if frame == 1 then TRACK_HOLD else TRACK_LINEAR end
+    assert document_camera_key d frame 0 0 500 100 0 0 curve
+  end
+  assert document_commit d
+  c = shot_camera
+  c.move = 1
+  c.lens = 1
+  c.smooth = 1
+  c.fps = 60
+  c.subframe = 128
+  n = SHOT_WORDS*OPTIC_SLICES
+  p = ptr_cast(i32, buf_alloc (n*4))
+  assert document_seek d 1
+  // Version 2 holds the camera only. Existing actor tracks keep moving.
+  assert_eq (shot_write c d 320 180 p n) 1
+  assert (p[SHOT_HEADER] > 40*OPTIC_UNIT)
+  assert document_begin d
+  for frame in 0..4
+    assert document_optics_key d frame v
+  end
+  assert document_commit d
+  assert_eq (shot_write c d 320 180 p n) 1
+  assert_eq p[SHOT_HEADER] (40*OPTIC_UNIT)
+  assert_eq p[SHOT_HEADER+6] 0x0000ff
+  c.subframe = 255
+  c.shutter = 360
+  assert_eq (shot_write c d 320 180 p n) OPTIC_SLICES
+  for i in 0..OPTIC_SLICES
+    at = i*SHOT_WORDS+SHOT_HEADER
+    assert_eq p[at] (40*OPTIC_UNIT)
+    assert_eq p[at+6] 0x0000ff
+  end
+  assert document_seek d 2
+  c.subframe = 0
+  assert_eq (shot_write c d 320 180 p n) OPTIC_SLICES
+  for i in 0..OPTIC_SLICES
+    at = i*SHOT_WORDS+SHOT_HEADER
+    assert (p[at] >= 900*OPTIC_UNIT)
+    assert_eq p[at+6] 0xff0000
+  end
+  assert_eq p[SHOT_HEADER] (900*OPTIC_UNIT)
+  assert (p[(OPTIC_SLICES-1)*SHOT_WORDS+SHOT_HEADER] > p[SHOT_HEADER])
 end

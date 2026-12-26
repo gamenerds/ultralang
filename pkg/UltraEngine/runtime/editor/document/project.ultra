@@ -3,12 +3,14 @@ use UltraEngine/runtime/editor/document/model
 // .uestudio, little-endian i32 words. A fixed header precedes sorted
 // occupied slots, each with a fixed descriptor and sparse keyed rows.
 // Unanimated objects have one static row with a frame code of zero.
-// Version 2 appends a count and that many packed camera keys. Keep
-// writing the original v1 layout whenever no camera keys are present.
+// Version 2 appends a count and that many packed camera keys. Version 3
+// adds one optics row per key. Use the earliest format that fits.
 const STUDIO_MAGIC = 0x44534555
 const STUDIO_HEADER = 13
 const STUDIO_OBJECT = 12
 const STUDIO_V1_BYTES = 4*(STUDIO_HEADER+STUDIO_SLOTS*(STUDIO_OBJECT+STUDIO_FRAMES*STUDIO_ROW))
+const STUDIO_V2_BYTES = STUDIO_V1_BYTES+4*(1+STUDIO_FRAMES*STUDIO_CAMERA_ROW)
+const STUDIO_V3_BYTES = STUDIO_V2_BYTES+4*STUDIO_FRAMES*STUDIO_OPTICS_ROW
 
 fn _doc_label (dst:ptr u8, text:str) effects(write)
   if text == 0 || !text.len || text.len > 31; return 0; end
@@ -53,6 +55,15 @@ fn _doc_valid_camera (p:ptr i32, at, count) effects(read)
   end
   return 1
 
+fn _doc_optics_count (p:ptr i32, at, count) effects(read)
+  active = 0
+  for i in 0..count
+    if !(doc_valid_optics p at); return -1; end
+    if p[at+3]; active += 1; end
+    at += STUDIO_OPTICS_ROW
+  end
+  return active
+
 fn _doc_encode (d:StudioDocument, data:ptr u8) effects(write)
   p = ptr_cast(i32, data)
   p[0] = STUDIO_MAGIC
@@ -94,13 +105,21 @@ fn _doc_encode (d:StudioDocument, data:ptr u8) effects(write)
     end
   end
   if count != d.count; return 0; end
+  if d.optics_count < 0 || d.optics_count > d.camera_count; return 0; end
   if d.camera_count
     if !(_doc_valid_camera d.camera 0 d.camera_count); return 0; end
+    if (_doc_optics_count d.optics 0 d.camera_count) != d.optics_count; return 0; end
     p[1] = 2
     p[at] = d.camera_count
     rows = d.camera_count*STUDIO_CAMERA_ROW
     mem_copy (data+(at+1)*4) d.camera (rows*4)
     at += 1+rows
+    if d.optics_count
+      p[1] = 3
+      rows = d.camera_count*STUDIO_OPTICS_ROW
+      mem_copy (data+at*4) d.optics (rows*4)
+      at += rows
+    end
   end
   return at*4
 
@@ -114,7 +133,7 @@ fn _doc_valid_file (data:ptr u8, length) effects(read)
   if length < STUDIO_HEADER*4 || (length & 3) != 0; return 0; end
   words = length >> 2
   p = ptr_cast(i32, data)
-  if p[0] != STUDIO_MAGIC || (p[1] != 1 && p[1] != 2) || p[2] < 0 || p[2] > STUDIO_SLOTS; return 0; end
+  if p[0] != STUDIO_MAGIC || p[1] < 1 || p[1] > 3 || p[2] < 0 || p[2] > STUDIO_SLOTS; return 0; end
   if p[3] < 0 || p[3] >= STUDIO_FRAMES || !(_doc_valid_label data 20); return 0; end
   selected = p[4] == -1
   last = -1
@@ -147,8 +166,14 @@ fn _doc_valid_file (data:ptr u8, length) effects(read)
   end
   if !selected; return 0; end
   if p[1] == 1; return at == words; end
-  if at >= words || words != at+1+p[at]*STUDIO_CAMERA_ROW; return 0; end
-  return _doc_valid_camera p (at+1) p[at]
+  if at >= words; return 0; end
+  count = p[at]
+  if count < 1 || count > STUDIO_FRAMES; return 0; end
+  optics = at+1+count*STUDIO_CAMERA_ROW
+  size = if p[1] == 3 then optics+count*STUDIO_OPTICS_ROW else optics end
+  if words != size || !(_doc_valid_camera p (at+1) count); return 0; end
+  if p[1] == 2; return 1; end
+  return (_doc_optics_count p optics count) > 0
 
 fn _doc_restore (d:StudioDocument, data:ptr u8) effects(write,trap)
   p = ptr_cast(i32, data)
@@ -185,9 +210,18 @@ fn _doc_restore (d:StudioDocument, data:ptr u8) effects(write,trap)
     end
   end
   d.camera_count = 0
-  if p[1] == 2
+  d.optics_count = 0
+  if p[1] >= 2
     d.camera_count = p[at]
     mem_copy d.camera (data+(at+1)*4) (d.camera_count*STUDIO_CAMERA_ROW*4)
+    at += 1+d.camera_count*STUDIO_CAMERA_ROW
+    size = d.camera_count*STUDIO_OPTICS_ROW*4
+    if p[1] == 3
+      mem_copy d.optics (data+at*4) size
+      d.optics_count = _doc_optics_count d.optics 0 d.camera_count
+    else
+      mem_set d.optics 0 size
+    end
   end
   return 1
 
@@ -202,7 +236,7 @@ fn document_load (d:StudioDocument, length) effects(write,trap)
   if d == 0 || d.editing || length > d.capacity || !(_doc_valid_file d.data length); return 0; end
   _doc_restore d d.data
   // Only legacy v1 Atlas files used a sphere as the Globe placeholder.
-  // Version 2 always has explicit kinds, even for these exact labels.
+  // Versions 2 and 3 have explicit kinds, even for these exact labels.
   if !d.camera_count && d.name == "Atlas"
     for i in 0..STUDIO_SLOTS
       o = document_object d i
@@ -227,6 +261,7 @@ fn document_new (d:StudioDocument) effects(write)
   end
   d.count = 0
   d.camera_count = 0
+  d.optics_count = 0
   d.selected = -1
   d.frame = 0
   d.name = "Untitled"
@@ -236,7 +271,8 @@ fn document_create () -> StudioDocument effects(alloc)
   d = alloc StudioDocument
   d.label = ptr_cast(u8, buf_alloc 32)
   d.camera = ptr_cast(i32, buf_alloc (4*STUDIO_FRAMES*STUDIO_CAMERA_ROW))
-  d.capacity = STUDIO_V1_BYTES+4*(1+STUDIO_FRAMES*STUDIO_CAMERA_ROW)
+  d.optics = ptr_cast(i32, buf_alloc (4*STUDIO_FRAMES*STUDIO_OPTICS_ROW))
+  d.capacity = STUDIO_V3_BYTES
   d.data = ptr_cast(u8, buf_alloc d.capacity)
   d.work = ptr_cast(u8, buf_alloc d.capacity)
   d.slots = vec_new STUDIO_SLOTS

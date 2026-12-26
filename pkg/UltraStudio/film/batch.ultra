@@ -1,3 +1,4 @@
+use ../time
 use ./control
 use ./check
 
@@ -13,15 +14,20 @@ fn _film_capture (e:EditSession, frames, target:str) effects(io,state,trap)
   c = e.cut
   h = c.ui.host
   if frames <= 0 || c.frame+frames > c.film.frames || (path_stat target target.len) >= 0; return 0; end
-  m = movie_start h target h.fb.width h.fb.height
+  m = movie_start_rate h target h.fb.width h.fb.height e.fps
   if m == 0; return 0; end
   start = c.frame
   c.playing = 1
   ok = 1
   for i in 0..frames
     c.frame = start+i
-    if !(_film_screen e) || !(movie_push m h.pixels); ok = 0; break; end
+    for half in 0..(e.fps/STUDIO_FPS)
+      e.monitor.half = half
+      if !(_film_screen e) || !(movie_push m h.pixels); ok = 0; break; end
+    end
+    if !ok; break; end
   end
+  e.monitor.half = 0
   c.frame = start
   c.playing = 0
   if !ok; movie_cancel m; return 0; end
@@ -30,6 +36,9 @@ fn _film_capture (e:EditSession, frames, target:str) effects(io,state,trap)
 fn film_batch (e:EditSession, headless) effects(io,state,trap)
   return film_options e headless 2
 
+fn film_rate (raw:str) effects(read)
+  return if raw == "30" then 30 elif raw == "60" then 60 else 0 end
+
 fn film_options (e:EditSession, headless, start) effects(io,state,trap)
   c = e.cut
   i = start
@@ -37,17 +46,38 @@ fn film_options (e:EditSession, headless, start) effects(io,state,trap)
   while i < arg_count
     more = i+1 < arg_count
     match arg i
+      "--preview" if e.script != 0 && c.read_only => c.message = "Space to play or pause     Drag the ruler to scrub     Esc to close"
       "--check" =>
         if !(cut_check e); return 1; end
         println "Clip boundaries, text bounds and sound levels passed."
       "--save" if e.script != 0 =>
-        if !(cut_publish e); println "Choose a fresh project and scene paths."; return 1; end
+        if !(film_bake_stages e.script); println e.script.error; return 1; end
+        if !(cut_publish e); println "Choose fresh project and asset paths."; return 1; end
       "--draft" => c.ui.draft = 1
       "--final" => c.ui.draft = 0
       "--retina" => c.ui.redraw = 1
       "--clean" => c.captions = 0
       "--4k" => c.uhd = 1
       "--1080p" => c.uhd = 0
+      "--fps" if more =>
+        i += 1
+        e.fps = film_rate (arg i)
+        if !e.fps; return 2; end
+      "--shutter" if more =>
+        i += 1
+        angle:str = arg i
+        if !angle.len || angle.len > 3; return 2; end
+        for digit in angle
+          if digit < 48 || digit > 57; return 2; end
+        end
+        e.shutter = parse_i64 (arg_ptr i) (arg_len i)
+        if e.shutter > 360; return 2; end
+      "--at" if more =>
+        i += 1
+        ns = studio_seek_ns (arg i) c.film.frames
+        if ns < 0; return 2; end
+        c.frame = cine_frame_at ns STUDIO_FPS
+        e.offset_ns = ns-(cine_frame_ns c.frame STUDIO_FPS)
       "--frame" if more =>
         i += 1
         n:str = arg i
@@ -58,6 +88,7 @@ fn film_options (e:EditSession, headless, start) effects(io,state,trap)
         value = parse_i64 (arg_ptr i) (arg_len i)
         if value >= c.film.frames; return 2; end
         c.frame = value
+        e.offset_ns = 0
       "--live-ms" if more =>
         i += 1
         limit = max 10 (parse_i64 (arg_ptr i) (arg_len i))
@@ -78,7 +109,7 @@ fn film_options (e:EditSession, headless, start) effects(io,state,trap)
         if e.script != 0 && !(cut_fresh (arg i)); return 1; end
         if !(cut_render e (arg i)); println c.message; return 1; end
         println "Frames, peak and clipped samples"
-        println c.film.frames
+        println (c.film.frames*(e.fps/STUDIO_FPS))
         println e.mix.peak
         println e.mix.clipped
       _ => return 2
@@ -86,4 +117,13 @@ fn film_options (e:EditSession, headless, start) effects(io,state,trap)
     i += 1
   end
   if headless; return 0; end
+  if c.read_only; return cut_preview e limit; end
   return cut_loop e limit
+
+test film_exact_rate_options
+  assert_eq (film_rate "30") 30
+  assert_eq (film_rate "60") 60
+  assert_eq (film_rate "24") 0
+  assert_eq (film_rate "60fps") 0
+  assert_eq (film_rate "060") 0
+end

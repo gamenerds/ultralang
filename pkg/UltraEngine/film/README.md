@@ -1,5 +1,7 @@
 # Write a film in Ultra
 
+[Program a camera and its subjects](cinema/) together at any time. [UltraUmbra](../../../examples/ultraumbra/) shows how to drive picture and sound from the same event.
+
 [UltraRelay](../../../examples/ultrarelay/) records live input into an editable scene with `film_take`. [Compose sequences](compose/) with `film_sequence` to reuse the shot, sound and overlay timing inside another edit.
 
 Start with [Iris](../../../examples/ultrafilm/main.ultra) for a moving 3D sculpture or [the six-shot reel](../../../bench/showcases/native/reel.ultra) for an edit of recorded gameplay. This example needs no source media.
@@ -34,11 +36,13 @@ out=$(mktemp -d "$TMPDIR/iris.XXXXXX")
   --frame 51 --png "$out/Still.png" --movie "$out/Iris.mov"
 ```
 
-The first argument gives the project location and anchors relative media paths. Put `--set NAME INTEGER` pairs immediately after it. The program reads each declared parameter once per run. Omitted values use the defaults in source. Unknown names, duplicates and out-of-range values fail. Use fresh output paths in existing folders.
+The first argument gives the project location and anchors relative media paths. Put `--set NAME VALUE` pairs immediately after it. Inspect [typed parameters](../../UltraStudio/director/) with `--params`. Omitted values use the defaults in source. Unknown names, duplicates and out-of-range values fail. Use fresh output paths in existing folders.
 
 - `--check` samples the first and last frame of every clip, measures text against the design frame and checks the sound mix for clipping. It can miss errors inside a clip.
-- `--save` writes the ordinary editable `.ufilm` and each embedded `.uestudio` scene. Referenced external clips stay in place. Each file is written atomically. Keep new takes in separate folders.
+- `--preview` starts playback directly from the script. Scrub the ruler or press Space to pause. Press Esc to close. The preview window is read-only.
+- `--save` writes the ordinary editable `.ufilm`, each embedded `.uestudio` scene and each staged `.pcm` source. Referenced external clips stay in place. Each file is written atomically. Keep new takes in separate folders.
 - `--frame N --png FILE` samples one frame. `--movie FILE` always renders the whole edit. The default is 1080p. Use `--4k` for 3840 × 2160. Add `--draft` for faster 3D scene sampling. `--clean` hides captions.
+- [`--fps 30` or `--fps 60`](../../UltraStudio/director/#export-at-30-or-60-fps) sets the output rate. At 60 fps authored scenes get a second sample between edit frames. The cut length and 48 kHz audio stay unchanged.
 - Open the saved film in [UltraStudio](../../UltraStudio/README.md) to scrub, adjust cues and export. Open the scene separately to move parts or edit keys. Reopen the film to reload a changed scene. Changes made in the editor stay in the project files. Rebuilding from source starts a new take.
 
 ## Compose a timeline
@@ -53,9 +57,21 @@ Import `UltraEngine/film` alone to build, test or serialize on the CPU. `UltraSt
 | `film_title s text at frames x y size style rgb` | Draw on a 1920 × 1080 design frame. Use x = 0 to center. |
 | `film_caption s text at frames` | Add a centered, removable subtitle. |
 | `film_sound s path at trim frames gain` | Mix a 48 kHz signed 16-bit little-endian stereo PCM file. Unity gain is 1000. |
+| `film_pcm s path data at trim frames gain` | Snapshot headerless PCM bytes in the same format under a unique relative `.pcm` path. Mix the selected frames immediately from memory. |
 | `film_fade s attack release` | Fade the most recently added cue. Both durations must fit. |
 | `film_seconds n` and `film_beat bpm index` | Convert whole seconds or an absolute beat position to an edit frame. Out-of-range results return −1. |
 
 Picture advances time. Sound and lettering can overlap and cross cuts. Frame zero is the start and the end is exclusive. The clock is 30 fps, including trims of 60 fps footage. An edit holds at most 5,400 frames and 256 cues. A scene holds 32 objects and 240 keyed frames. [Camera keys](../runtime/editor/shot/) on the scene control the orbit, height, distance, focus, aperture and cuts. Scenes without keys follow Studio’s dolly preset.
 
 Built-in pictures are `#black`, `#field`, `#orbit` and `#grid`. Text styles are `FILM_REGULAR`, `FILM_BOLD`, `FILM_MONO`, `FILM_TERMINAL`, `FILM_PARTICLES` and `FILM_LABEL`. Particle and terminal titles accept printable ASCII. For a custom 3D source, use [the document primitives](../runtime/editor/document/) and key the poses before inserting the scene.
+
+## Stage sound from memory
+
+One film frame holds 1,600 stereo sample pairs or 6,400 bytes. Supply the entire source to `film_pcm` once. Reuse it at other positions with `film_sound` and the exact same path. For example, a three-frame source named `clicks` can supply two cues.
+
+```ultra
+film_pcm s "Clicks.pcm" clicks 0 0 2 1000
+film_sound s "Clicks.pcm" 8 2 1 750
+```
+
+Neither cue moves the picture playhead. A sequence keeps one copy across repeats. A different source under the same name, an external file with the same name or a spelling that differs only in ASCII case conflicts with the stage. Studio accepts up to 64 MiB per PCM source and 128 MiB of distinct PCM sources per edit.

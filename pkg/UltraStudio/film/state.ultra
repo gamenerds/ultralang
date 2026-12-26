@@ -22,6 +22,7 @@ struct Cut
   film: Film
   sources: vec
   preview: StudioHost
+  read_only: i64
   frame: i64
   selected: i64
   scroll: i64

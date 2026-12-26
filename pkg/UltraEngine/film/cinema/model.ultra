@@ -1,0 +1,203 @@
+use UltraEngine/animation/time
+use UltraEngine/runtime/editor/document
+use std/float64 as math
+
+// A program owns its layout and read-only rig. Every observer owns a
+// separate output buffer so rendering an inset cannot advance another view.
+struct CineBody
+  x: f64
+  y: f64
+  z: f64
+  yaw: f64
+  pitch: f64
+  roll: f64
+  size: f64
+  minor: f64
+  rgb: i64
+  metal: f64
+  glow: f64
+end
+
+struct CineLens
+  x: f64
+  y: f64
+  z: f64
+  yaw: f64
+  pitch: f64
+  roll: f64
+  distance: f64
+  focal_mm: f64
+  focus: f64
+  aperture: f64
+  exposure: f64
+  saturation: f64
+end
+
+struct CineLight
+  x: f64
+  y: f64
+  z: f64
+  red: f64
+  green: f64
+  blue: f64
+end
+
+struct CineFrame
+  time_ns: i64
+  duration_ns: i64
+  t: f64
+  u: f64
+  lens: CineLens
+  light: CineLight
+  parts: Vec<CineBody>
+end
+
+struct CineProgram
+  name: str
+  duration_ns: i64
+  draw: i64
+  rig: i64
+  names: Vec<str>
+  kinds: Vec<i64>
+  cuts: Vec<i64>
+  sealed: i64
+end
+
+fn _cine_label (name:str) effects(read)
+  if !name.len || name.len > 31; return 0; end
+  for c in name
+    if c < 32 || c > 126; return 0; end
+  end
+  return 1
+
+fn cine_program (name:str, duration_ns, draw, rig) -> CineProgram effects(alloc)
+  if !(_cine_label name) || duration_ns < 1 || duration_ns > 180000000000 || !draw; return 0; end
+  p = alloc CineProgram
+  p.name = name
+  p.duration_ns = duration_ns
+  p.draw = draw
+  p.rig = rig
+  p.names = vec_new<str>
+  p.kinds = vec_new<i64>
+  p.cuts = vec_new<i64>
+  return p
+
+fn cine_actor (p:CineProgram, name:str, kind) effects(alloc)
+  if p == 0 || p.sealed || p.names.len >= STUDIO_SLOTS; return -1; end
+  if !(_cine_label name) || !(doc_valid_kind kind); return -1; end
+  id = p.names.len
+  vec_push p.names name
+  vec_push p.kinds kind
+  return id
+
+// Cuts are half-open intervals. Clip the shutter to the interval that
+// contains its center, even on a seek directly onto a discontinuity.
+fn cine_cut (p:CineProgram, at_ns) effects(alloc)
+  if p == 0 || p.sealed || at_ns <= 0 || at_ns >= p.duration_ns; return 0; end
+  n = p.cuts.len
+  if n >= 256 || (n && p.cuts[n-1] >= at_ns); return 0; end
+  vec_push p.cuts at_ns
+  return 1
+
+fn cine_frame (p:CineProgram) -> CineFrame effects(alloc)
+  if p == 0 || !p.names.len; return 0; end
+  f = alloc CineFrame
+  f.lens = alloc CineLens
+  f.light = alloc CineLight
+  f.parts = vec_new<CineBody>
+  for i in 0..p.names.len
+    o = alloc CineBody
+    vec_push f.parts o
+  end
+  p.sealed = 1
+  return f
+
+fn _cine_clear (f:CineFrame) effects(write)
+  c = f.lens
+  c.x = 0.0
+  c.y = 100.0
+  c.z = 0.0
+  c.yaw = 0.0
+  c.pitch = 0.0
+  c.roll = 0.0
+  c.distance = 390.0
+  c.focal_mm = 39.36
+  c.focus = 0.0
+  c.aperture = 0.0
+  c.exposure = 0.0
+  c.saturation = 1.0
+  l = f.light
+  l.x = 0.0
+  l.y = 0.0
+  l.z = 0.0
+  l.red = 0.0
+  l.green = 0.0
+  l.blue = 0.0
+  for o in f.parts
+    o.x = 0.0
+    o.y = 0.0
+    o.z = 0.0
+    o.yaw = 0.0
+    o.pitch = 0.0
+    o.roll = 0.0
+    o.size = 1.0
+    o.minor = 1.0
+    o.rgb = 0xffffff
+    o.metal = 0.0
+    o.glow = 0.0
+  end
+  return 1
+
+fn _cine_in (x:f64, low:f64, high:f64) effects(pure)
+  return (f64_bits x & 0x7ff0000000000000) != 0x7ff0000000000000 && x >= low && x <= high
+
+fn _cine_pos (x:f64, y:f64, z:f64) effects(pure)
+  return (_cine_in x (-4096.0) 4096.0) && (_cine_in y (-4096.0) 4096.0) && (_cine_in z (-4096.0) 4096.0)
+
+fn _cine_angle (r:f64) effects(pure)
+  return _cine_in r (-50.26) 50.26
+
+fn _cine_valid (f:CineFrame) effects(read)
+  c = f.lens
+  if !(_cine_pos c.x c.y c.z) || !(_cine_angle c.yaw) || !(_cine_angle c.roll); return 0; end
+  if !(_cine_in c.pitch (-1.534) 1.534) || !(_cine_in c.distance 1.0 50000.0); return 0; end
+  if !(_cine_in c.focal_mm 5.0 300.0) || !(_cine_in c.focus 0.0 50000.0) || !(_cine_in c.aperture 0.0 32.0); return 0; end
+  if !(_cine_in c.exposure (-8.0) 8.0) || !(_cine_in c.saturation 0.0 3.0); return 0; end
+  l = f.light
+  if !(_cine_pos l.x l.y l.z) || !(_cine_in l.red 0.0 16.0) || !(_cine_in l.green 0.0 16.0) || !(_cine_in l.blue 0.0 16.0); return 0; end
+  for o in f.parts
+    if !(_cine_pos o.x o.y o.z) || !(_cine_angle o.yaw) || !(_cine_angle o.pitch) || !(_cine_angle o.roll); return 0; end
+    if !(_cine_in o.size 1.0 1024.0) || !(_cine_in o.minor 1.0 1024.0); return 0; end
+    if o.rgb < 0 || o.rgb > 0xffffff || !(_cine_in o.metal 0.0 1.0) || !(_cine_in o.glow 0.0 1.0); return 0; end
+  end
+  return 1
+
+// draw(rig, frame) writes only to frame. Samples have no dependency on
+// the previous draw. Time zero belongs to the shot, its endpoint does not.
+fn cine_sample (p:CineProgram, ns, f:CineFrame) effects(alloc,trap)
+  if p == 0 || f == 0 || ns < 0 || ns >= p.duration_ns || f.parts.len != p.names.len; return 0; end
+  _cine_clear f
+  f.time_ns = ns
+  f.duration_ns = p.duration_ns
+  f.t = cine_seconds ns
+  f.u = cine_ramp ns 0 p.duration_ns
+  if !(call_ind p.draw p.rig f); return 0; end
+  return f.parts.len == p.names.len && (_cine_valid f)
+
+// Eye and target are in scene units. The +Z axis points into the scene.
+// The camera looks through the target, with focus initially on that target.
+fn cine_look_at (c:CineLens, x:f64, y:f64, z:f64, tx:f64, ty:f64, tz:f64) effects(write)
+  dx = tx-x
+  dz = tz-z
+  dy = y-ty
+  flat = sqrt (dx*dx+dz*dz)
+  dist = sqrt (flat*flat+dy*dy)
+  if !(_cine_in dist 1.0 50000.0) || !(_cine_pos tx ty tz) || flat < 0.037*dist; return 0; end
+  c.x = tx
+  c.y = ty
+  c.z = tz
+  c.distance = dist
+  c.focus = dist
+  c.yaw = f64_from_bits (math.f64_atan2 (f64_bits dx) (f64_bits dz))
+  c.pitch = f64_from_bits (math.f64_atan2 (f64_bits dy) (f64_bits flat))
+  return 1

@@ -1,0 +1,318 @@
+use ../time
+use UltraEngine/film
+use std/float64 as fp
+
+// Values arrive in command-line order. Read them by name and keep the
+// inspection rows in declaration order, including controls left at default.
+struct Director
+  script: FilmScript
+  settings: i64
+  overrides: Map<str, str>
+  params: Map<str, bytes>
+end
+
+fn _controls (s:FilmScript) -> Director effects(alloc)
+  d = alloc Director
+  d.script = s
+  d.overrides = map_new<str, str>
+  d.params = map_new<str, bytes>
+  return d
+
+fn _param_error (d:Director, name:str, reason:str) effects(alloc)
+  message = fmt "Parameter '{name}' {reason}"
+  return film_fail d.script message.ptr[0..message.len]
+
+fn _single_line (s:str) effects(read)
+  if !s.len; return 0; end
+  for c in s
+    if c < 32 || c == 127; return 0; end
+  end
+  return 1
+
+fn _supply (d:Director, name:str, raw:str) effects(alloc)
+  if !(_single_line name); return film_fail d.script "Supply a nonempty parameter name on one line."; end
+  if map_has d.overrides name; return _param_error d name "was supplied twice."; end
+  if !(_single_line raw); return _param_error d name "needs a nonempty value on one line."; end
+  d.overrides[name] = raw
+  d.settings += 1
+  return 1
+
+fn director (s:FilmScript) -> Director effects(io)
+  d = _controls s
+  i = 1
+  while i < arg_count && (arg i) == "--set"
+    if i+2 >= arg_count || d.settings >= 32
+      film_fail s "Supply up to 32 --set NAME VALUE pairs before the render options."
+      break
+    end
+    if !(_supply d (arg (i+1)) (arg (i+2))); break; end
+    i += 3
+  end
+  return d
+
+fn _override (d:Director, name:str) -> str effects(alloc)
+  if !(_single_line name)
+    film_fail d.script "Declare a nonempty parameter name on one line."
+  elif map_has d.params name
+    _param_error d name "was declared twice."
+  elif map_has d.overrides name
+    return d.overrides[name]
+  end
+  return ""
+
+fn director_valid (d:Director) effects(alloc)
+  if d.script.error.len; return 0; end
+  for name in d.overrides
+    if !(map_has d.params name); return _param_error d name "is unknown."; end
+  end
+  return 1
+
+// Process status, like director_run. No picture cues or host are required.
+fn director_inspect (d:Director) effects(io)
+  if !(director_valid d); println d.script.error; return 1; end
+  for name, row in d.params
+    println "{name} {row}"
+  end
+  return 0
+
+fn _integer_literal (raw:str) effects(read)
+  if !raw.len || raw.len > 10; return 0; end
+  start = if raw[0] == '-' then 1 else 0 end
+  for j in start..raw.len
+    if raw[j] < '0' || raw[j] > '9'; return 0; end
+  end
+  return raw.len > start
+
+fn director_int (d:Director, name:str, initial, low, high) effects(alloc)
+  raw = _override d name
+  value = initial
+  if raw.len
+    if !(_integer_literal raw)
+      _param_error d name "needs a decimal integer of up to 10 characters."
+      return initial
+    end
+    value = parse_i64 raw
+  end
+  if initial < low || initial > high || value < low || value > high
+    _param_error d name "is outside its declared range."
+    return initial
+  end
+  d.params[name] = fmt "int [{low}, {high}] default={initial} value={value}"
+  return value
+
+fn _finite (x:f64) effects(pure)
+  bits = f64_bits x
+  return !(fp.f64_is_nan bits) && !(fp.f64_is_inf bits)
+
+fn director_float (d:Director, name:str, initial:f64, low:f64, high:f64) -> f64 effects(alloc)
+  raw = _override d name
+  if !(_finite initial) || !(_finite low) || !(_finite high) || initial < low || initial > high
+    _param_error d name "needs finite bounds and a default within them."
+    return 0.0
+  end
+  value = initial
+  if raw.len
+    if raw[0] == ' ' || raw[raw.len-1] == ' ' || !(fp.f64_classify_numstr raw.ptr raw.len)
+      _param_error d name "needs a decimal number."
+      return initial
+    end
+    value = f64_from_bits (fp.f64_parse raw.ptr raw.len)
+    if !(_finite value) || value < low || value > high
+      _param_error d name "needs a finite number within its declared range."
+      return initial
+    end
+  end
+  d.params[name] = fmt "float [{low}, {high}] default={initial} value={value}"
+  return value
+
+fn director_flag (d:Director, name:str, initial) effects(alloc)
+  raw = _override d name
+  if initial != 0 && initial != 1
+    _param_error d name "needs a default of 0 or 1."
+    return 0
+  end
+  value = match raw
+    "" => initial
+    "1" | "yes" | "on" | "true" => 1
+    "0" | "no" | "off" | "false" => 0
+    _ => -1
+  end
+  if value < 0
+    _param_error d name "expects on/off, yes/no, true/false or 1/0."
+    return initial
+  end
+  d.params[name] = fmt "flag [0|1] default={initial} value={value}"
+  return value
+
+fn director_choice (d:Director, name:str, initial:str, options:str) -> str effects(alloc)
+  raw = _override d name
+  value = if raw.len then raw else initial end
+  allowed = map_new<str, i64>
+  start = 0
+  for i in 0..=options.len
+    if i < options.len && options[i] != '|'; continue; end
+    option = options[start..i]
+    if !(_single_line option) || (map_has allowed option)
+      _param_error d name "needs distinct, nonempty choices separated by |."
+      return initial
+    end
+    allowed[option] = 1
+    start = i+1
+  end
+  if !(map_has allowed initial) || !(map_has allowed value)
+    _param_error d name "needs one of its declared choices."
+    return initial
+  end
+  d.params[name] = fmt "choice [{options}] default={initial} value={value}"
+  return value
+
+fn director_time_ns (d:Director, name:str, initial, low, high) effects(alloc)
+  raw = _override d name
+  value = initial
+  if raw.len
+    match studio_parse_time raw
+      Ok(ns) => value = ns
+      Err(reason) =>
+        _param_error d name reason
+        return initial
+    end
+  end
+  if initial < low || initial > high || value < low || value > high
+    _param_error d name "is outside its declared time range."
+    return initial
+  end
+  d.params[name] = fmt "time [ns|ms|s] [{low}ns, {high}ns] default={initial}ns value={value}ns"
+  return value
+
+test director_integer_syntax
+  assert _integer_literal "-4096"
+  assert _integer_literal "0"
+  assert_eq (_integer_literal "") 0
+  assert_eq (_integer_literal "-") 0
+  assert_eq (_integer_literal "1.5") 0
+  assert_eq (_integer_literal "4000ms") 0
+  assert_eq (_integer_literal "999999999999") 0
+end
+
+test director_controls_and_inspection
+  d = _controls (film_script "Pulse")
+  assert _supply d "finish" "gold"
+  assert _supply d "rate" "0.8"
+  assert _supply d "impact" "1.5s"
+  assert _supply d "labels" "off"
+  assert_eq (director_int d "beats" 6 2 12) 6
+  assert (director_float d "rate" 1.0 0.5 2.0) == 0.8
+  assert_eq (director_flag d "labels" 1) 0
+  assert_eq (director_choice d "finish" "cold" "cold|gold|rose") "gold"
+  assert_eq (director_time_ns d "impact" 500000000 0 2000000000) 1500000000
+  assert director_valid d
+  assert_eq d.params.len 5
+  assert_eq d.params["beats"] "int [2, 12] default=6 value=6"
+  assert_eq d.params["rate"] "float [0.5, 2] default=1 value=0.8"
+  assert_eq d.params["labels"] "flag [0|1] default=1 value=0"
+  assert_eq d.params["finish"] "choice [cold|gold|rose] default=cold value=gold"
+  assert_eq d.params["impact"] "time [ns|ms|s] [0ns, 2000000000ns] default=500000000ns value=1500000000ns"
+  assert_eq d.script.cursor 0
+end
+
+test director_names_and_first_error
+  d = _controls (film_script "Unknown")
+  assert _supply d "unknown" "yes"
+  assert_eq (director_valid d) 0
+  assert_eq d.script.error "Parameter 'unknown' is unknown."
+  d = _controls (film_script "Duplicate")
+  assert _supply d "rate" "1"
+  assert_eq (_supply d "rate" "2") 0
+  assert_eq (director_valid d) 0
+  assert_eq d.script.error "Parameter 'rate' was supplied twice."
+  d = _controls (film_script "Declaration")
+  director_int d "rate" 1 0 3
+  director_flag d "rate" 0
+  assert_eq (director_valid d) 0
+  assert_eq d.script.error "Parameter 'rate' was declared twice."
+  d = _controls (film_script "Empty")
+  assert_eq (_supply d "title" "") 0
+  assert_eq (director_valid d) 0
+  d = _controls (film_script "Control")
+  director_flag d "bad\nname" 0
+  assert_eq (director_valid d) 0
+end
+
+const _BAD_FLOATS = ["NaN", "inf", "-Inf", "1e500", "2.1", "-2.1", ".", "-.", "1e", "0.5ms", " 1", "1 "]
+test director_finite_decimals
+  for i in 0.._BAD_FLOATS.len
+    d = _controls (film_script "Bad number")
+    assert _supply d "x" _BAD_FLOATS[i]
+    assert (director_float d "x" 0.25 -2.0 2.0) == 0.25
+    assert_eq (director_valid d) 0
+  end
+  d = _controls (film_script "Boundary")
+  assert _supply d "x" "-2e-1"
+  assert (director_float d "x" 0.0 -0.2 0.2) == -0.2
+  assert director_valid d
+  d = _controls (film_script "Not finite")
+  director_float d "x" (f64_from_bits 0x7ff8000000000000) 0.0 1.0
+  assert_eq (director_valid d) 0
+  d = _controls (film_script "Unbounded")
+  director_float d "x" 1.0 0.0 (f64_from_bits 0x7ff0000000000000)
+  assert_eq (director_valid d) 0
+  d = _controls (film_script "Invalid default")
+  assert _supply d "x" "0"
+  director_float d "x" 2.0 0.0 1.0
+  assert_eq (director_valid d) 0
+end
+
+const _FLAG_WORDS = ["0", "1", "false", "true", "off", "on", "no", "yes"]
+test director_flags_and_choices
+  for i in 0.._FLAG_WORDS.len
+    d = _controls (film_script "Flag")
+    assert _supply d "play" _FLAG_WORDS[i]
+    assert_eq (director_flag d "play" (1-i%2)) (i%2)
+    assert director_valid d
+  end
+  d = _controls (film_script "Invalid flag")
+  assert _supply d "play" "maybe"
+  director_flag d "play" 0
+  assert_eq (director_valid d) 0
+  d = _controls (film_script "Invalid default")
+  director_flag d "play" 2
+  assert_eq (director_valid d) 0
+  d = _controls (film_script "Partial choice")
+  assert _supply d "finish" "gol"
+  director_choice d "finish" "rose" "cold|gold|rose"
+  assert_eq (director_valid d) 0
+  d = _controls (film_script "Invalid default")
+  assert _supply d "finish" "gold"
+  director_choice d "finish" "blue" "cold|gold|rose"
+  assert_eq (director_valid d) 0
+  d = _controls (film_script "Duplicate option")
+  director_choice d "finish" "gold" "gold|cold|gold"
+  assert_eq (director_valid d) 0
+  d = _controls (film_script "Empty option")
+  director_choice d "finish" "gold" "gold|"
+  assert_eq (director_valid d) 0
+end
+
+const _BAD_TIMES = ["1", "s", "-ms", "1.s", "1e3ms", "2m", "1.5ns", "0.0000001ms", "0.0000000001s", "9223372036.854775808s", "-9223372036854775809ns", "18446744074s"]
+test director_exact_signed_nanoseconds
+  for i in 0.._BAD_TIMES.len
+    d = _controls (film_script "Bad time")
+    assert _supply d "t" _BAD_TIMES[i]
+    director_time_ns d "t" 0 (1 << 63) 9223372036854775807
+    assert_eq (director_valid d) 0
+  end
+  d = _controls (film_script "Timing")
+  assert _supply d "start" "-0.000001ms"
+  assert _supply d "end" ".000000001s"
+  assert _supply d "min" "-9223372036854775808ns"
+  assert _supply d "max" "9223372036.854775807s"
+  assert_eq (director_time_ns d "start" 0 -1 1) -1
+  assert_eq (director_time_ns d "end" 0 -1 1) 1
+  assert_eq (director_time_ns d "min" 0 (1 << 63) 0) (1 << 63)
+  assert_eq (director_time_ns d "max" 0 0 9223372036854775807) 9223372036854775807
+  assert director_valid d
+  d = _controls (film_script "Range")
+  assert _supply d "t" "1ms"
+  director_time_ns d "t" 0 0 999999
+  assert_eq (director_valid d) 0
+end

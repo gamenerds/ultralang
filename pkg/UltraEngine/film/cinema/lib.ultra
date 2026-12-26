@@ -1,0 +1,292 @@
+use ./scout
+use ./model
+use UltraEngine/runtime/editor/shot
+
+fn _cine_round (v:f64) effects(pure)
+  return i64_from_f64 (if v < 0.0 then v-0.5 else v+0.5 end)
+
+fn _cine_turn (v:f64) -> f64 effects(pure)
+  return v*651.8986469044033
+
+// Camera, color grade and key light share a uniform record with the editor.
+// The first three fields are in world or angular units at rest, Q12 on GPU.
+fn _cine_optics (f:CineFrame, p:ptr i32, scale:f64) effects(write)
+  c = f.lens
+  l = f.light
+  p[0] = _cine_round (c.x*scale)
+  p[1] = _cine_round (c.z*scale)
+  p[2] = _cine_round ((_cine_turn c.roll)*scale)
+  p[3] = _cine_round (c.focal_mm*1000.0)
+  p[4] = _cine_round (c.exposure*1000.0)
+  p[5] = _cine_round l.x
+  p[6] = _cine_round l.y
+  p[7] = _cine_round l.z
+  p[8] = _cine_round (l.red*1000.0)
+  p[9] = _cine_round (l.green*1000.0)
+  p[10] = _cine_round (l.blue*1000.0)
+  p[11] = _cine_round (c.saturation*1000.0)
+  return 1
+
+fn _cine_crosses (p:CineProgram, a, b) effects(read)
+  for cut in p.cuts
+    if cut > a && cut <= b; return 1; end
+  end
+  return 0
+
+// Export the editor's integer-frame representation. Keep the continuous
+// evaluator alive for in-process rendering at the actual shutter times.
+fn cine_bake (p:CineProgram, first, frames) -> StudioDocument effects(alloc,trap)
+  return cine_bake_into p first frames (document_create)
+
+fn cine_bake_into (p:CineProgram, first, frames, d:StudioDocument) -> StudioDocument effects(alloc,trap)
+  if p == 0 || first < 0 || first >= 5400 || frames < 1 || frames > STUDIO_FRAMES; return 0; end
+  if (cine_frame_ns (first+frames-1) 30) >= p.duration_ns; return 0; end
+  f = cine_frame p
+  if f == 0; return 0; end
+  if !(document_new d); return 0; end
+  d.name = p.name
+  if !(document_begin d); return 0; end
+  // On a rejected sample release the scratch document for the next shot.
+  // Once committed, cancel is a no-op.
+  defer document_cancel d
+  for i in 0..p.names.len
+    if (document_add d p.kinds[i]) != i; return 0; end
+    obj = document_object d i
+    obj.name = p.names[i]
+  end
+  ext = ptr_cast(i32,buf_alloc (STUDIO_OPTICS_ROW*4))
+  for i in 0..frames
+    t = cine_frame_ns (first+i) 30
+    if !(cine_sample p t f); return 0; end
+    for k in 0..f.parts.len
+      o = f.parts[k]
+      obj = document_object d k
+      obj.x = _cine_round o.x
+      obj.y = _cine_round o.y
+      obj.z = _cine_round o.z
+      obj.yaw = _cine_round (_cine_turn o.yaw)
+      obj.pitch = _cine_round (_cine_turn o.pitch)
+      obj.roll = _cine_round (_cine_turn o.roll)
+      obj.size = _cine_round o.size
+      obj.minor = _cine_round o.minor
+      obj.metal = _cine_round (o.metal*255.0)
+      obj.glow = _cine_round (o.glow*255.0)
+      obj.rgb = o.rgb
+      doc_key obj i
+    end
+    c = f.lens
+    curve = if _cine_crosses p t (cine_frame_ns (first+i+1) 30) then TRACK_HOLD else TRACK_LINEAR end
+    yaw = _cine_round (_cine_turn c.yaw)
+    pitch = _cine_round (_cine_turn c.pitch)
+    aperture = _cine_round (c.aperture*1000.0)
+    if !(document_camera_key d i yaw pitch (_cine_round c.distance) (_cine_round c.y) (_cine_round c.focus) aperture curve); return 0; end
+    _cine_optics f ext 1.0
+    if !(document_optics_key d i ext); return 0; end
+  end
+  d.selected = -1
+  if !(document_commit d) || !(document_seek d 0); return 0; end
+  return d
+
+fn _cine_part (o:CineBody, kind, id, p:ptr i32) effects(write)
+  p[0] = _cine_round (o.x*4096.0)
+  p[1] = _cine_round (o.y*4096.0)
+  p[2] = _cine_round (o.z*4096.0)
+  p[3] = if kind == STUDIO_GLOBE then STUDIO_SPHERE else kind end
+  p[4] = _cine_round (o.size*4096.0)
+  p[5] = _cine_round (o.minor*4096.0)
+  p[6] = o.rgb
+  p[7] = id
+  p[8] = _cine_round (o.metal*255.0)
+  p[9] = _cine_round (o.glow*255.0)
+  yaw = _cine_round ((_cine_turn o.yaw)*4096.0)
+  pitch = _cine_round ((_cine_turn o.pitch)*4096.0)
+  roll = _cine_round ((_cine_turn o.roll)*4096.0)
+  optic_basis (ptr_cast(i32,p+40)) yaw pitch roll
+  p[19] = kind == STUDIO_GLOBE
+  return 1
+
+// Direct sampling for previews and final delivery. The host must only
+// submit the packet on success. Each active slice is fully initialized.
+fn cine_write (program:CineProgram, f:CineFrame, center_ns, fps, degrees, quality, width, height, output:ptr i32, capacity) effects(alloc,trap)
+  if program == 0; return 0; end
+  return cine_write_range program f center_ns 0 program.duration_ns fps degrees quality width height output capacity
+
+fn cine_write_range (program:CineProgram, f:CineFrame, center_ns, first, last, fps, degrees, quality, width, height, output:ptr i32, capacity) effects(alloc,trap)
+  if program == 0 || f == 0 || first < 0 || last > program.duration_ns || center_ns < first || center_ns >= last; return 0; end
+  if fps < 1 || fps > 240 || degrees < 0 || degrees > 360 || quality < 1 || quality > 8; return 0; end
+  if width < 1 || height < 1 || width > 8192 || height > 8192 || output == 0; return 0; end
+  slices = if degrees && quality > 4 then OPTIC_SLICES else 1 end
+  if capacity < SHOT_WORDS*slices; return 0; end
+  for at in program.cuts
+    if at > center_ns; last = min last at; break; end
+    first = max first at
+  end
+  mem_set output 0 (SHOT_WORDS*slices*4)
+  for i in 0..slices
+    ns = cine_shutter_ns center_ns fps degrees i slices first last
+    if !(cine_sample program ns f); return 0; end
+    p = ptr_cast(i32,output+i*SHOT_WORDS*4)
+    c = f.lens
+    p[0] = width
+    p[1] = height
+    p[2] = f.parts.len
+    p[3] = -1
+    p[4] = _cine_round ((_cine_turn c.yaw)*4096.0)
+    p[5] = _cine_round ((_cine_turn c.pitch)*4096.0)
+    p[6] = _cine_round (c.distance*4096.0)
+    p[7] = _cine_round (c.y*4096.0)
+    p[9] = quality
+    p[10] = 1
+    p[11] = (ns*7680+500000000)/1000000000
+    p[12] = slices
+    p[13] = _cine_round (c.aperture*1000.0)
+    p[14] = _cine_round c.focus
+    _cine_optics f (ptr_cast(i32,p+64)) 4096.0
+    for k in 0..f.parts.len
+      _cine_part f.parts[k] program.kinds[k] k (ptr_cast(i32,p+(SHOT_HEADER+k*SHOT_PART)*4))
+    end
+  end
+  return slices
+
+// A cut seven nanoseconds after frame 15. Mark only the two samples
+// touching it so a shutter clamped to its center cannot pass this test.
+const _CINE_TEST_CUT = 500000007
+
+fn _cine_test_draw (rig, f:CineFrame) effects(write)
+  o = f.parts[0]
+  o.x = 120.0*f.t
+  if f.time_ns == _CINE_TEST_CUT-1 || f.time_ns == _CINE_TEST_CUT; o.z = 1.0; end
+  if f.time_ns >= _CINE_TEST_CUT
+    o.rgb = 0x1945cb
+    f.lens.focal_mm = 81.0
+    f.light.red = 2.0
+  end
+  return 1
+
+fn _cine_test_program () -> CineProgram effects(alloc)
+  p = cine_program "Crossing" (cine_ms 1000) (fn_ref _cine_test_draw) 0
+  cine_actor p "Ball" STUDIO_GLOBE
+  cine_cut p _CINE_TEST_CUT
+  return p
+
+test cine_seek_resets_omitted_fields
+  p = _cine_test_program
+  f = cine_frame p
+  assert cine_sample p 123456789 f
+  x = f.parts[0].x
+  assert cine_sample p 998877665 f
+  assert_eq f.parts[0].rgb 0x1945cb
+  assert (f.lens.focal_mm == 81.0 && f.light.red == 2.0)
+  assert cine_sample p 123456789 f
+  assert_eq f.time_ns 123456789
+  assert (f.parts[0].x == x && f.t == 0.123456789)
+  assert_eq f.parts[0].rgb 0xffffff
+  assert (f.lens.focal_mm == 39.36 && f.light.red == 0.0)
+  assert_eq (cine_sample p (-1) f) 0
+  assert_eq (cine_sample p p.duration_ns f) 0
+end
+
+test cine_shutter_clips_to_each_side_of_cut
+  p = _cine_test_program
+  f = cine_frame p
+  n = SHOT_WORDS*OPTIC_SLICES
+  out = ptr_cast(i32, buf_alloc ((n+1)*4))
+  out[0] = 77
+  out[n] = 88
+  assert_eq (cine_write p f 0 30 360 8 640 360 out (n-1)) 0
+  assert_eq (cine_write p f 0 0 360 8 640 360 out n) 0
+  assert_eq (cine_write p f 0 30 361 8 640 360 out n) 0
+  assert_eq out[0] 77
+  for side in 0..2
+    center = _CINE_TEST_CUT-1+side
+    assert_eq (cine_write p f center 30 360 8 640 360 out n) OPTIC_SLICES
+    for i in 0..OPTIC_SLICES
+      at = i*SHOT_WORDS
+      assert_eq out[at+19] (if side then 81000 else 39360 end)
+      clipped = if side then i < 8 else i >= 8 end
+      assert_eq out[at+SHOT_HEADER+2] (clipped*4096)
+    end
+  end
+  assert_eq out[n] 88
+  assert_eq (cine_write p f 0 30 0 8 640 360 out SHOT_WORDS) 1
+  assert_eq out[12] 1
+end
+
+fn _cine_invalid_draw (rig, f:CineFrame) effects(write)
+  o = f.parts[0]
+  match f.time_ns
+    0 => return 0
+    1 => f.lens.yaw = f64_from_bits 0x7ff8000000000000
+    2 => f.light.green = f64_from_bits 0x7ff0000000000000
+    3 => o.size = 1024.01
+    4 => o.x = -4096.01
+    5 => o.rgb = 0x1000000
+    _ => o.size = 1024.0
+  end
+  return 1
+
+test cine_layout_and_draw_rejections
+  p = cine_program "Range" 10 (fn_ref _cine_invalid_draw) 0
+  assert_eq (cine_frame p) 0
+  assert_eq (cine_actor p "Bad" 0) (-1)
+  assert cine_cut p 4
+  assert_eq (cine_cut p 4) 0
+  assert_eq (cine_cut p 3) 0
+  for i in 0..STUDIO_SLOTS
+    assert_eq (cine_actor p "Box" STUDIO_BOX) i
+  end
+  assert_eq (cine_actor p "Overflow" STUDIO_BOX) (-1)
+  f = cine_frame p
+  assert_eq (cine_cut p 7) 0
+  for ns in 0..6
+    assert_eq (cine_sample p ns f) 0
+  end
+  assert cine_sample p 6 f
+end
+
+test cine_bake_rebases_keys_and_holds_before_cut
+  p = _cine_test_program
+  d = cine_bake p 14 4
+  assert_ne d 0
+  assert_eq d.camera_count 4
+  assert_eq d.optics_count 4
+  assert_eq d.camera[7] TRACK_LINEAR
+  assert_eq d.camera[STUDIO_CAMERA_ROW+7] TRACK_HOLD
+  assert_eq d.optics[STUDIO_OPTICS_ROW+3] 39360
+  assert_eq d.optics[2*STUDIO_OPTICS_ROW+3] 81000
+  o = document_object d 0
+  assert_eq o.keys 4
+  assert_eq o.x 56
+  assert document_seek d 3
+  assert_eq o.x 68
+  assert_eq o.rgb 0x1945cb
+  assert_eq (cine_bake_into p 29 2 d) 0
+  assert_eq (cine_bake_into p 29 1 d) d
+  assert_eq d.camera_count 1
+  assert_eq o.x 116
+end
+
+test cine_bake_reuses_scratch_after_rejected_draw
+  d = document_create
+  p = cine_program "Stop" (cine_ms 1000) (fn_ref _cine_invalid_draw) 0
+  assert_eq (cine_actor p "Box" STUDIO_BOX) 0
+  assert_eq (cine_bake_into p 0 1 d) 0
+  assert_eq d.editing 0
+  assert_eq (cine_bake_into (_cine_test_program) 3 10 d) d
+  assert_eq d.editing 0
+end
+
+test cine_shutter_respects_both_edges_of_a_source_trim
+  p = _cine_test_program
+  f = cine_frame p
+  n = SHOT_WORDS*OPTIC_SLICES
+  out = ptr_cast(i32, buf_alloc (n*4))
+  for start in 1..4
+    t = start*200000000
+    assert_eq (cine_write_range p f t t (t+1) 30 360 8 640 360 out n) OPTIC_SLICES
+    for i in 0..OPTIC_SLICES
+      assert_eq out[i*SHOT_WORDS+SHOT_HEADER] (start*24*4096)
+    end
+    assert_eq (cine_write_range p f t 0 t 30 360 8 640 360 out n) 0
+  end
+end

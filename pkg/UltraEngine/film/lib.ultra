@@ -1,4 +1,6 @@
+use ./cinema
 use UltraEngine/animation/edit
+use UltraEngine/audio/mix
 use UltraEngine/runtime/program
 
 // A script assembles an ordinary, editable Film. Picture advances the
@@ -18,6 +20,9 @@ struct FilmScript
 end
 
 struct FilmStage
+  program: CineProgram
+  first: i64
+  frames: i64
   name: str
   data: bytes
 end
@@ -55,10 +60,35 @@ fn film_is_scene (path:str) effects(read)
   n = path.len
   return n > 9 && path[n-9..n] == ".uestudio"
 
+fn _film_is_pcm (path:str) effects(read)
+  n = path.len
+  return n > 4 && path[n-4..n] == ".pcm"
+
+// The same source must survive a save and reopen in Studio. A partial
+// final frame can contain whole stereo pairs, but cannot be selected.
+fn film_pcm_fits (size, trim, length) effects(pure)
+  if size < MIX_STRIDE || size > 67108864 || size%4; return 0; end
+  return trim >= 0 && length > 0 && length <= size/MIX_STRIDE-trim
+
 fn _film_add (s:FilmScript, c:FilmCue) effects(alloc)
   if s.error.len; return 0; end
   if !(_film_line c.value); return film_fail s "Cue text and paths must fit on one line."; end
   if s.edit.count >= 256; return film_fail s "A film can hold up to 256 cues."; end
+  if c.kind == FILM_AUDIO || c.kind == FILM_VIDEO
+    for i in 0..s.stages.len
+      asset:FilmStage = vec_get s.stages i
+      if !(_film_alias asset.name c.value); continue; end
+      if asset.name != c.value || (c.kind == FILM_AUDIO) != (_film_is_pcm asset.name)
+        return film_fail s "Use distinct paths for different film assets."
+      end
+      if asset.program != 0 && (c.trim < 0 || c.trim >= asset.frames || c.frames > asset.frames-c.trim)
+        return film_fail s "Keep the clip inside the authored interval."
+      end
+      if c.kind == FILM_AUDIO && !(film_pcm_fits asset.data.len c.trim c.frames)
+        return film_fail s "Keep the sound cue inside the staged PCM."
+      end
+    end
+  end
   if c.kind == FILM_VIDEO && (film_is_scene c.value)
     if c.trim < 0 || c.trim >= STUDIO_FRAMES || c.frames > STUDIO_FRAMES-c.trim
       return film_fail s "Scene extends beyond frame 239."
@@ -89,6 +119,60 @@ fn film_stage (s:FilmScript, name:str) -> bytes effects(read)
     if a.name == name; return a.data; end
   end
   return 0
+
+// Register executable shots without sampling them. Only the export boundary
+// needs an editable representation. Never persist a callback or rig handle.
+fn film_binding (s:FilmScript, name:str) -> FilmStage effects(read)
+  if s == 0; return 0; end
+  for i in 0..s.stages.len
+    item:FilmStage = vec_get s.stages i
+    if item.name == name; return item; end
+  end
+  return 0
+
+fn film_cinema (s:FilmScript, name:str, p:CineProgram, first, frames) effects(alloc)
+  if s == 0 || s.error.len; return 0; end
+  if p == 0 || !p.names.len || first < 0 || first >= FILM_LIMIT || frames < 1 || frames > STUDIO_FRAMES
+    return film_fail s "Use 1 to 240 frames of a configured shot."
+  end
+  if (cine_frame_ns (first+frames) STUDIO_FPS) > p.duration_ns
+    return film_fail s "This interval reaches past the scene duration."
+  end
+  if !(film_is_scene name) || (film_binding s name) != 0 || (_film_reserved s name)
+    return film_fail s "Give each executable shot its own .uestudio path."
+  end
+  if !(film_clip s name 0 frames); return 0; end
+  stage = alloc FilmStage
+  stage.name = name
+  stage.data = bytes_new 1
+  stage.program = p
+  stage.first = first
+  stage.frames = frames
+  p.sealed = 1
+  vec_push s.stages stage
+  return 1
+
+// The rounded duration of a frame can differ by a nanosecond between
+// the timeline and the trimmed source. Keep a seek inside its source cell.
+fn film_sample_ns (frame, half, offset_ns) effects(pure)
+  center = cine_frame_ns (2*frame+half) 60
+  return min (center+offset_ns) ((cine_frame_ns (frame+1) STUDIO_FPS)-1)
+
+fn film_bake_stages (s:FilmScript) effects(alloc,trap)
+  if s == 0 || s.error.len; return 0; end
+  d:StudioDocument = 0
+  for i in 0..s.stages.len
+    a:FilmStage = vec_get s.stages i
+    if a.program == 0 || a.data.len; continue; end
+    if d == 0; d = document_create; end
+    if (cine_bake_into a.program a.first a.frames d) == 0
+      return film_fail s "Invalid functional scene sample during export."
+    end
+    n = document_save d
+    if !n; return film_fail s "Could not save the sampled motion."; end
+    bytes_push a.data d.data n
+  end
+  return 1
 
 // Snapshot at insertion. A later change to the authoring document must
 // not change an earlier take. Additional cuts can reuse the same name.
@@ -125,6 +209,24 @@ fn film_sound (s:FilmScript, source:str, at, trim, length, gain) effects(alloc)
   c.frames = length
   c.gain = gain
   return _film_add s c
+
+// Snapshot all source samples so later film_sound cues can select other
+// ranges. Validate the cue before publishing the stage on this script.
+fn film_pcm (s:FilmScript, name:str, data:bytes, at, trim, length, gain) effects(alloc)
+  if s == 0 || s.error.len; return 0; end
+  if name == 0 || !(film_asset name) || !(_film_is_pcm name) || (film_stage s name) != 0 || (_film_reserved s name)
+    return film_fail s "Use a unique relative .pcm path for each authored sound."
+  end
+  if data == 0 || !(film_pcm_fits data.len trim length)
+    return film_fail s "Supply enough 48 kHz stereo signed 16-bit PCM for the cue."
+  end
+  if !(film_sound s name at trim length gain); return 0; end
+  asset = alloc FilmStage
+  asset.name = name
+  asset.data = bytes_new data.len
+  bytes_push asset.data data
+  vec_push s.stages asset
+  return 1
 
 fn film_title (s:FilmScript, text:str, at, length, x, y, size, style, rgb) effects(alloc)
   c = alloc FilmCue
@@ -177,7 +279,7 @@ fn film_resolve (s:FilmScript) -> Film effects(alloc)
   return f
 
 // Keep ASCII case aliases out of the same project on case-insensitive
-// volumes. Reuse requires the exact spelling and identical scene bytes.
+// volumes. Reuse requires the exact spelling and identical asset bytes.
 fn _film_alias (a:str, b:str) effects(read)
   if a.len != b.len; return 0; end
   for i in 0..a.len
@@ -196,7 +298,7 @@ fn _film_reserved (s:FilmScript, name:str) effects(read)
   for i in 0..s.edit.count
     c = film_get s.edit i
     if c.kind == FILM_AUDIO || c.kind == FILM_VIDEO
-      if c.kind == FILM_VIDEO && embedded && c.value == name; continue; end
+      if embedded && c.value == name && (c.kind == FILM_AUDIO) == (_film_is_pcm name); continue; end
       if _film_alias c.value name; return 1; end
     end
   end
@@ -212,6 +314,9 @@ fn _film_compatible (parent:FilmScript, child:FilmScript) effects(read)
     if (_film_reserved child b.name) || (_film_reserved parent b.name); return 0; end
     existing = film_stage parent b.name
     if existing != 0
+      original = film_binding parent b.name
+      if original.program != b.program || original.first != b.first || original.frames != b.frames; return 0; end
+      if b.program != 0; continue; end
       if existing.len != b.data.len; return 0; end
       if !(mem_eq existing.ptr b.data.ptr existing.len); return 0; end
     end
@@ -261,7 +366,10 @@ fn film_sequence (parent:FilmScript, child:FilmScript, repeats) effects(alloc)
     if (film_stage parent src.name) == 0
       stage = alloc FilmStage
       stage.name = src.name
-      stage.data = bytes_new src.data.len
+      stage.program = src.program
+      stage.first = src.first
+      stage.frames = src.frames
+      stage.data = bytes_new (max 1 src.data.len)
       bytes_push stage.data src.data.ptr src.data.len
       vec_push parent.stages stage
     end
@@ -506,4 +614,131 @@ test film_sequence_checks_limits_before_appending
   assert film_sequence (film_script "Corrected") shot 1
   assert_eq (film_sequence shot shot 1) 0
   assert_eq shot.cursor 2
+end
+
+fn _film_pcm_fixture () -> bytes effects(alloc)
+  b = bytes_new (2*MIX_STRIDE)
+  for i in 0..(2*MIX_STRIDE); bytes_push_u8 b (i%251); end
+  return b
+
+test film_pcm_snapshots_and_reuses_trimmed_sources
+  b = _film_pcm_fixture
+  shot = film_script "Signal"
+  assert film_clip shot "#black" 0 4
+  assert film_pcm shot "Audio/Click.pcm" b 1 1 1 500
+  assert film_sound shot "Audio/Click.pcm" 2 0 2 750
+  assert_eq shot.cursor 4
+  assert_eq shot.stages.len 1
+  b[0] = 7
+  original = film_stage shot "Audio/Click.pcm"
+  assert_eq original[0] 0
+  assert_eq original.len (2*MIX_STRIDE)
+  cut = film_script "Double"
+  assert film_sequence cut shot 2
+  assert film_sequence cut shot 1
+  assert_eq cut.stages.len 1
+  saved = film_stage cut "Audio/Click.pcm"
+  assert mem_eq original.ptr saved.ptr saved.len
+  original[0] = 17
+  assert_eq saved[0] 0
+  f = film_resolve cut
+  assert_ne f 0
+  assert_eq f.frames 12
+  for i in 0..3
+    sound = film_get f (3*i+1)
+    assert_eq sound.start (4*i+1)
+    assert_eq sound.trim 1
+    assert_eq sound.gain 500
+    assert_eq sound.value "Audio/Click.pcm"
+  end
+  assert_eq (film_sequence cut shot 1) 0
+  assert_eq cut.cursor 12
+  assert_eq cut.stages.len 1
+  assert_eq saved[0] 0
+end
+
+test film_pcm_rejects_conflicting_assets
+  b = _film_pcm_fixture
+  shot = film_script "Signal"
+  assert film_clip shot "#black" 0 1
+  assert film_pcm shot "Click.pcm" b 0 0 1 1000
+  external = film_script "External"
+  assert film_clip external "#grid" 0 1
+  assert film_sound external "Click.pcm" 0 0 1 1000
+  assert_eq (film_sequence external shot 1) 0
+  assert_eq external.cursor 1
+  assert_eq external.stages.len 0
+  alias = film_script "Alias"
+  assert film_clip alias "#black" 0 1
+  assert film_pcm alias "click.pcm" b 0 0 1 1000
+  assert_eq (film_sequence alias shot 1) 0
+  assert_eq alias.cursor 1
+  assert_eq alias.stages.len 1
+  assert_eq (film_pcm shot "Click.pcm" b 0 0 1 1000) 0
+  assert_eq shot.edit.count 2
+  assert_eq shot.stages.len 1
+  s = film_script "Already external"
+  assert film_sound s "Click.pcm" 0 0 1 1000
+  assert_eq (film_pcm s "click.pcm" b 0 0 1 1000) 0
+  assert_eq s.stages.len 0
+end
+
+test film_pcm_checks_source_and_cue_before_staging
+  b = _film_pcm_fixture
+  assert_eq (film_pcm (film_script "Extension") "Bell.wav" b 0 0 1 1000) 0
+  assert_eq (film_pcm (film_script "Relative") "../Bell.pcm" b 0 0 1 1000) 0
+  assert_eq (film_pcm (film_script "Short") "Bell.pcm" b 0 1 2 1000) 0
+  assert_eq (film_pcm (film_script "Overflow") "Bell.pcm" b 0 9223372036854775807 1 1000) 0
+  assert_eq (film_pcm (film_script "Missing") "Bell.pcm" 0 0 0 1 1000) 0
+  s = film_script "Invalid gain"
+  assert_eq (film_pcm s "Bell.pcm" b 0 0 1 4001) 0
+  assert_eq s.stages.len 0
+  assert_eq s.edit.count 0
+  s = film_script "Reuse"
+  assert film_pcm s "Bell.pcm" b 0 1 1 1000
+  assert_eq (film_sound s "Bell.pcm" 0 2 1 1000) 0
+  assert_eq s.edit.count 1
+  bytes_push_u8 b 0
+  assert_eq (film_pcm (film_script "Broken pair") "Bell.pcm" b 0 0 1 1000) 0
+end
+
+fn _film_ball (rig, f:CineFrame) effects(write)
+  f.parts[0].x = f.t*120.0
+  return 1
+
+test film_nested_executable_shots_bake_only_on_request
+  program = cine_program "Drift" (cine_ms 1000) (fn_ref _film_ball) 0
+  assert_eq (cine_actor program "Ball" STUDIO_SPHERE) 0
+  take = film_script "Take"
+  assert film_cinema take "Ball.uestudio" program 12 18
+  assert_eq (cine_actor program "Late" STUDIO_BOX) (-1)
+  assert_eq (film_stage take "Ball.uestudio").len 0
+  seq = film_script "Repeat"
+  assert film_sequence seq take 2
+  assert_eq seq.cursor 36
+  assert_eq seq.stages.len 1
+  a = film_binding seq "Ball.uestudio"
+  assert_eq a.first 12
+  assert_eq a.frames 18
+  assert_eq a.program program
+  assert_eq a.data.len 0
+  assert film_bake_stages seq
+  n = a.data.len
+  assert n > 0
+  assert film_bake_stages seq
+  assert_eq a.data.len n
+  assert_eq (film_stage take "Ball.uestudio").len 0
+  other = film_script "Other"
+  assert film_cinema other "Ball.uestudio" program 0 18
+  assert_eq (film_sequence seq other 1) 0
+  assert_eq seq.cursor 36
+end
+
+test film_requires_whole_source_intervals
+  program = cine_program "Partial" 999999999 (fn_ref _film_ball) 0
+  cine_actor program "Ball" STUDIO_SPHERE
+  assert_eq (film_cinema (film_script "A") "Ball.uestudio" program 0 30) 0
+  assert film_cinema (film_script "B") "Ball.uestudio" program 0 29
+  assert_eq (film_sample_ns 0 0 33333333) 33333332
+  assert_eq (film_sample_ns 2 1 0) 83333333
 end

@@ -75,6 +75,8 @@ struct Workspace
   distance: i64
   aim: i64
   follow_keys: i64
+  manual: ptr i32
+  basis: ptr i32
   left: i64
   right: i64
   bottom: i64
@@ -133,6 +135,7 @@ fn workspace_camera (s:Workspace, mode) effects(write)
   if s.view == 0 || mode < 0 || mode > CAMERA_KEYS; return 0; end
   if mode == CAMERA_KEYS && !s.doc.camera_count; return 0; end
   s.follow_keys = mode == CAMERA_KEYS
+  if s.view.camera != 0; s.view.camera.manual = ptr_cast(i32, 0); end
   s.view.lens = if s.follow_keys then 1 else mode end
   s.render = 1
   s.redraw = 1
@@ -151,6 +154,39 @@ fn workspace_pose (s:Workspace, field) effects(read)
   end
   return if !field then s.yaw elif field == 1 then s.pitch elif field == 2 then s.distance else s.aim end
 
+// The live pick buffer is authoritative while following camera keys.
+// Manual orbit owns a copy, independent of redraws and export buffers.
+fn workspace_optics (s:Workspace) -> ptr i32 effects(read)
+  if s.view != 0
+    if s.follow_keys && s.view.width && s.view.params != 0 && s.view.params[19] > 0
+      return s.view.params
+    end
+    if !s.follow_keys && s.view.camera != 0; return s.view.camera.manual; end
+  end
+  return ptr_cast(i32, 0)
+
+// Match the renderer's right, up and forward axes. Its positive pitch
+// looks downward, opposite to an object's positive rotation about X.
+fn workspace_basis (s:Workspace) effects(write)
+  yaw = (workspace_pose s 0)*OPTIC_UNIT
+  pitch = (workspace_pose s 1)*OPTIC_UNIT
+  roll = 0
+  p = workspace_optics s
+  if p != 0
+    yaw += ((p[4]+2048)&4095)-2048
+    pitch += ((p[5]+2048)&4095)-2048
+    roll = p[18]
+  end
+  return optic_basis s.basis yaw (-pitch) roll
+
+fn workspace_distance (s:Workspace, value) effects(read)
+  if (workspace_optics s) != 0; return game_clamp value 1 50000; end
+  return game_clamp value 128 5000
+
+fn workspace_pitch (s:Workspace, value) effects(read)
+  if (workspace_optics s) != 0; return game_clamp value (-1000) 1000; end
+  return game_clamp value (-920) 1004
+
 fn workspace_orbit (s:Workspace) effects(write)
   if !s.follow_keys; return 0; end
   s.yaw = workspace_pose s 0
@@ -158,9 +194,16 @@ fn workspace_orbit (s:Workspace) effects(write)
   s.distance = workspace_pose s 2
   s.aim = workspace_pose s 3
   s.playing = 0
-  return workspace_camera s 0
+  p = workspace_optics s
+  if !(workspace_camera s 0); return 0; end
+  if p != 0
+    mem_copy s.manual p (SHOT_HEADER*4)
+    s.view.camera.manual = s.manual
+  end
+  return 1
 
 fn workspace_reset (s:Workspace) effects(write)
+  if s.view != 0 && s.view.camera != 0; s.view.camera.manual = ptr_cast(i32, 0); end
   s.yaw = -340
   s.pitch = 230
   s.distance = 490
@@ -187,6 +230,8 @@ fn workspace_create (h:StudioHost, v:StudioViewport) -> Workspace effects(alloc,
   s.doc = document_create
   document_meridian s.doc
   s.view = v
+  s.manual = ptr_cast(i32, buf_alloc (SHOT_HEADER*4))
+  s.basis = ptr_cast(i32, buf_alloc (9*4))
   s.saved = s.doc.revision
   s.path = ""
   s.hit = ptr_cast(i32, buf_alloc (3072*20))

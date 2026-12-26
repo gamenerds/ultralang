@@ -1,0 +1,74 @@
+use ./scene
+use UltraEngine/audio/foley
+use UltraStudio/director
+
+fn contact (s:FilmScript, hit) effects(alloc,trap)
+  sound = foley_track s.cursor
+  guard foley_air sound (hit-740000000) (cine_ms 990) 620.0 0.44 (-0.3) 9
+  guard foley_impact sound hit (cine_ms 1800) 78.0 0.83 0.0 21
+  guard foley_impact sound hit (cine_ms 650) 840.0 0.26 0.22 70
+  guard foley_air sound hit (cine_ms 1530) 1900.0 0.22 0.3 124
+  pcm = foley_pcm sound
+  if pcm == 0; return 0; end
+  ok = film_pcm s "Contact.pcm" pcm 0 0 s.cursor 880
+  bytes_free pcm
+  return ok
+
+fn main () effects(io,state,trap)
+  film = film_script "UltraUmbra"
+  d = director film
+  rig = alloc Orrery
+  rig.rate = director_float d "rate" 1.3 0.1 4.0
+  rig.blades = director_int d "blades" 18 3 26
+  rig.impact = director_time_ns d "impact" (cine_ms 2200) (cine_ms 900) (cine_ms 3500)
+  finish = director_choice d "finish" "gold" "gold|silver|copper"
+  rig.finish = if finish == "silver" then 0xadc7da elif finish == "copper" then 0xd76c45 else 0xf3b558 end
+  audio = director_flag d "sound" 1
+  if !(director_valid d); println film.error; return 1; end
+  shot = orrery_program rig
+  film_cinema film "Sun.uestudio" shot 0 150
+  film_fade film 8 15
+  if audio && !(contact film rig.impact); println "Cannot build the contact sound."; return 1; end
+  return director_run d
+
+test umbra_subframe_cut_can_be_retimed_and_scrubbed
+  rig = alloc Orrery
+  rig.rate = 1.3
+  rig.finish = 0xf3b558
+  rig.blades = 18
+  rig.impact = 1650123456
+  p = orrery_program rig
+  f = cine_frame p
+  assert_eq f.parts.len 24
+  assert cine_sample p rig.impact f
+  assert_eq f.parts[0].rgb 0xff8d28
+  assert f.lens.focal_mm == 34.0
+  assert f.light.red == 6.0
+  assert cine_sample p (rig.impact-1) f
+  assert_eq f.parts[0].rgb 0x318fb5
+  assert f.lens.focal_mm > 47.9
+  assert f.light.red == 1.0
+  assert cine_sample p rig.impact f
+  assert f.parts[0].size == 41.0
+  s = film_script "Alternate"
+  assert film_cinema s "Sun.uestudio" p 0 150
+  assert contact s rig.impact
+  assert_eq (film_stage s "Contact.pcm").len 960000
+  assert_eq (film_resolve s).frames 150
+end
+
+test umbra_controls_stay_renderable_at_both_extremes
+  for i in 0..2
+    rig = alloc Orrery
+    rig.rate = if i then 4.0 else 0.1 end
+    rig.finish = 0xd76c45
+    rig.blades = if i then 26 else 3 end
+    rig.impact = if i then 3500000000 else 900000000 end
+    p = orrery_program rig
+    report = cine_scout p 0 150
+    assert report != 0
+    assert_eq report.cuts 1
+    assert_eq report.behind 0
+    assert_eq report.actors (rig.blades+6)
+  end
+end

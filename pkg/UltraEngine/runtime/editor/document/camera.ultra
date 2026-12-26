@@ -7,6 +7,10 @@ fn _camera_index (d:StudioDocument, frame) effects(read)
   return d.camera_count
 
 // Shift whole, disjoint rows in traversal order so mem_copy never overlaps.
+fn _camera_copy (d:StudioDocument, dst, src) effects(write)
+  mem_copy (d.camera+dst*STUDIO_CAMERA_ROW*4) (d.camera+src*STUDIO_CAMERA_ROW*4) (STUDIO_CAMERA_ROW*4)
+  mem_copy (d.optics+dst*STUDIO_OPTICS_ROW*4) (d.optics+src*STUDIO_OPTICS_ROW*4) (STUDIO_OPTICS_ROW*4)
+
 fn document_camera_key (d:StudioDocument, frame, yaw, pitch, distance, aim, focus, aperture, curve) effects(write,trap)
   if d == 0 || d.camera_count < 0 || d.camera_count > STUDIO_FRAMES; return 0; end
   if !(doc_valid_camera_key frame yaw pitch distance aim focus aperture curve); return 0; end
@@ -20,9 +24,10 @@ fn document_camera_key (d:StudioDocument, frame, yaw, pitch, distance, aim, focu
   if insert
     j = d.camera_count
     while j > i
-      mem_copy (p+j*STUDIO_CAMERA_ROW*4) (p+(j-1)*STUDIO_CAMERA_ROW*4) (STUDIO_CAMERA_ROW*4)
+      _camera_copy d j (j-1)
       j -= 1
     end
+    mem_set (d.optics+i*STUDIO_OPTICS_ROW*4) 0 (STUDIO_OPTICS_ROW*4)
     d.camera_count += 1
   end
   p[at] = frame
@@ -36,6 +41,23 @@ fn document_camera_key (d:StudioDocument, frame, yaw, pitch, distance, aim, focu
   if auto; return document_commit d; end
   return 1
 
+fn document_optics_key (d:StudioDocument, frame, values:ptr i32) effects(write,trap)
+  if d == 0 || d.camera_count <= 0 || d.camera_count > STUDIO_FRAMES; return 0; end
+  if frame < 0 || frame >= STUDIO_FRAMES || values == 0; return 0; end
+  i = _camera_index d frame
+  if i == d.camera_count || d.camera[i*STUDIO_CAMERA_ROW] != frame; return 0; end
+  if !(doc_valid_optics values 0); return 0; end
+  at = i*STUDIO_OPTICS_ROW
+  row = d.optics+at*4
+  if mem_eq row values (STUDIO_OPTICS_ROW*4); return 1; end
+  auto = !d.editing
+  if auto && !(document_begin d); return 0; end
+  if d.optics[at+3]; d.optics_count -= 1; end
+  if values[3]; d.optics_count += 1; end
+  mem_copy row values (STUDIO_OPTICS_ROW*4)
+  if auto; return document_commit d; end
+  return 1
+
 fn document_camera_remove (d:StudioDocument, frame) effects(write,trap)
   if d == 0 || d.camera_count <= 0 || d.camera_count > STUDIO_FRAMES; return 0; end
   if frame < 0 || frame >= STUDIO_FRAMES; return 0; end
@@ -44,10 +66,12 @@ fn document_camera_remove (d:StudioDocument, frame) effects(write,trap)
   if i == d.camera_count || p[i*STUDIO_CAMERA_ROW] != frame; return 0; end
   auto = !d.editing
   if auto && !(document_begin d); return 0; end
+  if d.optics[i*STUDIO_OPTICS_ROW+3]; d.optics_count -= 1; end
   d.camera_count -= 1
   for j in i..d.camera_count
-    mem_copy (p+j*STUDIO_CAMERA_ROW*4) (p+(j+1)*STUDIO_CAMERA_ROW*4) (STUDIO_CAMERA_ROW*4)
+    _camera_copy d j (j+1)
   end
+  mem_set (d.optics+d.camera_count*STUDIO_OPTICS_ROW*4) 0 (STUDIO_OPTICS_ROW*4)
   if auto; return document_commit d; end
   return 1
 
@@ -203,13 +227,165 @@ test document_camera_full_project
   end
   assert_eq (document_camera_key d 239 300 1 235 101 1 0 0) 1
   assert_eq (document_commit d) 1
-  assert_eq (document_save d) d.capacity
+  assert_eq (document_save d) STUDIO_V2_BYTES
   document_new d
-  assert_eq (document_load d d.capacity) 1
+  assert_eq (document_load d STUDIO_V2_BYTES) 1
   assert_eq d.count STUDIO_SLOTS
   assert_eq d.camera_count STUDIO_FRAMES
   for i in 0..STUDIO_FRAMES
     assert_eq d.camera[i*STUDIO_CAMERA_ROW] i
   end
   assert_eq d.camera[(STUDIO_FRAMES-1)*STUDIO_CAMERA_ROW+1] 300
+  assert_eq d.optics_count 0
+  v = ptr_cast(i32, buf_alloc (STUDIO_OPTICS_ROW*4))
+  mem_set v 0 (STUDIO_OPTICS_ROW*4)
+  document_begin d
+  for i in 0..STUDIO_FRAMES
+    v[3] = 5000+i
+    assert_eq (document_optics_key d i v) 1
+  end
+  assert_eq (document_commit d) 1
+  assert_eq (document_save d) d.capacity
+  document_new d
+  assert_eq d.optics_count 0
+  assert_eq (document_load d d.capacity) 1
+  assert_eq d.optics_count STUDIO_FRAMES
+  for i in 0..STUDIO_FRAMES
+    assert_eq d.optics[i*STUDIO_OPTICS_ROW+3] (5000+i)
+  end
+end
+
+test document_optics_follow_their_camera_keys
+  d = document_create
+  v = ptr_cast(i32, buf_alloc (STUDIO_OPTICS_ROW*4))
+  mem_set v 0 (STUDIO_OPTICS_ROW*4)
+  v[3] = 35000
+  assert_eq (document_optics_key d 30 v) 0
+  assert_eq (document_camera_key d 30 400 10 20 30 40 50 1) 1
+  assert_eq (document_optics_key d 29 v) 0
+  assert_eq (document_optics_key d 31 v) 0
+  assert_eq (document_optics_key d 30 (ptr_cast(i32, 0))) 0
+  old = document_save d
+  assert_eq (document_begin d) 1
+  assert_eq (document_optics_key d 30 v) 1
+  assert_eq (document_camera_key d 10 100 10 20 30 40 50 1) 1
+  assert_eq d.optics[3] 0
+  assert_eq d.optics[STUDIO_OPTICS_ROW+3] 35000
+  v[3] = 85000
+  assert_eq (document_optics_key d 10 v) 1
+  assert_eq (document_camera_key d 20 200 10 20 30 40 50 1) 1
+  assert_eq (document_camera_key d 30 300 10 20 30 40 50 1) 1
+  assert_eq (document_commit d) 1
+  assert_eq d.cursor 2
+  token = d.revision
+  assert_eq (document_optics_key d 10 v) 1
+  assert_eq d.revision token
+  assert_eq (document_undo d) 1
+  assert_eq d.camera_count 1
+  assert_eq d.optics_count 0
+  assert_eq d.optics[3] 0
+  assert_eq (document_save d) old
+  assert_eq (document_redo d) 1
+  assert_eq d.optics_count 2
+  assert_eq d.optics[3] 85000
+  assert_eq d.optics[STUDIO_OPTICS_ROW+3] 0
+  assert_eq d.optics[2*STUDIO_OPTICS_ROW+3] 35000
+  assert_eq (document_begin d) 1
+  assert_eq (document_camera_remove d 10) 1
+  assert_eq d.optics_count 1
+  assert_eq d.optics[3] 0
+  assert_eq d.optics[STUDIO_OPTICS_ROW+3] 35000
+  assert_eq (document_cancel d) 1
+  assert_eq d.optics_count 2
+  assert_eq d.optics[3] 85000
+  assert_eq (document_camera_remove d 20) 1
+  assert_eq d.optics_count 2
+  assert_eq d.optics[STUDIO_OPTICS_ROW+3] 35000
+  assert_eq (document_optics_key d 30 v) 1
+  assert_eq d.optics_count 2
+  assert_eq d.optics[STUDIO_OPTICS_ROW+3] 85000
+  assert_eq (document_camera_remove d 10) 1
+  v[3] = 0
+  assert_eq (document_optics_key d 30 v) 1
+  assert_eq d.optics_count 0
+  assert_eq (document_save d) old
+  p = ptr_cast(i32, d.data)
+  assert_eq p[1] 2
+  assert_eq (document_undo d) 1
+  assert_eq d.optics_count 1
+  assert_eq (document_load d old) 1
+  assert_eq d.optics_count 0
+  assert_eq d.optics[3] 0
+end
+
+const _OPTICS_MIN = [-4096, -4096, -32768, 5000, -8000, -4096, -4096, -4096, 0, 0, 0, 0]
+const _OPTICS_MAX = [4096, 4096, 32768, 300000, 8000, 4096, 4096, 4096, 16000, 16000, 16000, 3000]
+
+test document_optics_file_and_atomic_validation
+  d = document_create
+  document_camera_key d 0 0 0 500 10 0 (-1) 0
+  document_camera_key d 10 0 0 500 10 0 (-1) 0
+  v = ptr_cast(i32, buf_alloc (STUDIO_OPTICS_ROW*4))
+  for j in 0..STUDIO_OPTICS_ROW
+    v[j] = _OPTICS_MIN[j]
+  end
+  assert_eq (document_optics_key d 10 v) 1
+  for j in 0..STUDIO_OPTICS_ROW
+    v[j] = _OPTICS_MAX[j]
+  end
+  assert_eq (document_optics_key d 10 v) 1
+  n = document_save d
+  p = ptr_cast(i32, d.data)
+  assert_eq p[1] 3
+  first = STUDIO_HEADER+1+2*STUDIO_CAMERA_ROW
+  at = first+STUDIO_OPTICS_ROW
+  assert_eq n ((at+STUDIO_OPTICS_ROW)*4)
+  for j in 0..STUDIO_OPTICS_ROW
+    assert_eq p[first+j] 0
+    assert_eq p[at+j] _OPTICS_MAX[j]
+  end
+  saved = ptr_cast(u8, buf_alloc n)
+  mem_copy saved d.data n
+  document_new d
+  assert_eq (document_load d n) 1
+  assert_eq d.optics_count 1
+  assert_eq (document_save d) n
+  assert (mem_eq saved d.data n)
+  assert_eq (document_camera_remove d 10) 1
+  token = d.revision
+  for i in 0..n
+    assert_eq (document_load d i) 0
+  end
+  assert_eq (document_load d (n+4)) 0
+  p[1] = 4
+  assert_eq (document_load d n) 0
+  p[1] = 3
+  for j in 0..STUDIO_OPTICS_ROW
+    v[j] = _OPTICS_MIN[j]-1
+    p[at+j] = v[j]
+    assert_eq (document_optics_key d 0 v) 0
+    assert_eq (document_load d n) 0
+    v[j] = _OPTICS_MAX[j]+1
+    p[at+j] = v[j]
+    assert_eq (document_optics_key d 0 v) 0
+    assert_eq (document_load d n) 0
+    v[j] = _OPTICS_MAX[j]
+    p[at+j] = _OPTICS_MAX[j]
+  end
+  p[first] = 1
+  assert_eq (document_load d n) 0
+  p[first] = 0
+  mem_set (d.data+at*4) 0 (STUDIO_OPTICS_ROW*4)
+  assert_eq (document_load d n) 0
+  assert_eq d.revision token
+  assert_eq d.camera_count 1
+  assert_eq d.optics_count 0
+  assert_eq (document_undo d) 1
+  assert_eq d.optics_count 1
+  assert_eq (document_begin d) 1
+  d.optics[STUDIO_OPTICS_ROW+3] = 1
+  assert_eq (document_commit d) 0
+  assert_eq d.optics[STUDIO_OPTICS_ROW+3] 300000
+  assert_eq (document_redo d) 1
+  assert_eq d.revision token
 end

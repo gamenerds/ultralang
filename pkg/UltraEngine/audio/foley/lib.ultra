@@ -1,0 +1,220 @@
+// Procedural sound effects for the film mixer's 30 fps, 48 kHz clock.
+use std/float64 as floats
+
+const _FOLEY_PAIRS = 1600
+const _FOLEY_MAX_FRAMES = 5400
+const _FOLEY_MAX_NS = 180000000000
+comptime assert _FOLEY_PAIRS*30 == 48000
+comptime assert _FOLEY_MAX_FRAMES*1000000000 == 30*_FOLEY_MAX_NS
+
+struct FoleyCue
+  first: i64
+  limit: i64
+  seed: i64
+  air: i64
+  cycles: f64
+  left: f64
+  right: f64
+end
+
+struct FoleyTrack
+  frames: i64
+  cues: Vec<FoleyCue>
+end
+
+fn foley_track (frames) -> FoleyTrack effects(alloc)
+  if frames < 1 || frames > _FOLEY_MAX_FRAMES; return 0; end
+  t = alloc FoleyTrack
+  t.frames = frames
+  t.cues = vec_new<FoleyCue>
+  return t
+
+// Round each absolute boundary to its nearest sample, including on
+// adjoining cues. The 180 second input bounds keep the product in i64.
+fn _foley_pair (ns) effects(pure)
+  return (ns*48000+500000000)/1000000000
+
+fn _foley_add (t:FoleyTrack, at_ns, duration_ns, hz:f64, gain:f64, pan:f64, seed, air) effects(alloc)
+  if t == 0 || t.cues.len >= 256; return 0; end
+  if at_ns < 0 || at_ns >= _FOLEY_MAX_NS || duration_ns < 1 || duration_ns > _FOLEY_MAX_NS; return 0; end
+  if !(hz >= 1.0 && hz <= 12000.0 && gain >= 0.0 && gain <= 1.0 && pan >= -1.0 && pan <= 1.0); return 0; end
+  first = _foley_pair at_ns
+  limit = _foley_pair (at_ns+duration_ns)
+  if first >= t.frames*_FOLEY_PAIRS || first >= limit; return 0; end
+  c = alloc FoleyCue
+  c.first = first
+  c.limit = limit
+  c.air = air
+  c.seed = seed
+  c.cycles = hz/48000.0
+  c.left = gain*(sqrt (0.5-0.5*pan))
+  c.right = gain*(sqrt (0.5+0.5*pan))
+  vec_push t.cues c
+  return 1
+
+fn foley_impact (t:FoleyTrack, at_ns, duration_ns, hz:f64, gain:f64, pan:f64, seed) effects(alloc)
+  return _foley_add t at_ns duration_ns hz gain pan seed 0
+
+fn foley_air (t:FoleyTrack, at_ns, duration_ns, hz:f64, gain:f64, pan:f64, seed) effects(alloc)
+  return _foley_add t at_ns duration_ns hz gain pan seed 1
+
+// Hash the local sample index instead of advancing a random generator.
+// A repeated take sounds identical at any offset on the timeline.
+fn _foley_noise (seed, index) -> f64 effects(pure)
+  x = seed+index*0x9E3779B97F4A7C15
+  x = (x ^ (x >> 30))*0xBF58476D1CE4E5B9
+  x = (x ^ (x >> 27))*0x94D049BB133111EB
+  return (f64_from_i64 ((x ^ (x >> 31)) & 0xFFFFFF))/8388608.0-1.0
+
+fn _foley_wind (seed, phase:f64) -> f64 effects(pure)
+  i = i64_from_f64 phase
+  f = phase-(f64_from_i64 i)
+  u = f*f*(3.0-2.0*f)
+  return (1.0-u)*(_foley_noise seed i) + u*(_foley_noise seed (i+1))
+
+// Evaluate at the midpoint of each active sample. Neither voice needs
+// a playback cursor or filter history.
+fn _foley_voice (c:FoleyCue, pair) -> f64 effects(read)
+  age = (f64_from_i64 (pair-c.first))+0.5
+  u = age/(f64_from_i64 (c.limit-c.first))
+  tail = 1.0-u
+  phase = age*c.cycles
+  if c.air
+    envelope = 4.0*u*tail
+    gust = _foley_wind c.seed phase
+    hiss = _foley_wind (c.seed ^ 0x5a17) (2.0*phase)
+    return envelope*envelope*(0.7*gust+0.3*hiss)
+  end
+  // A brief contact transient followed by a downward pitch sweep.
+  angle = 6.283185307179586*phase*(1.0-0.2*u)
+  body = f64_from_bits (floats.f64_sin (f64_bits angle))
+  strike = _foley_noise c.seed (pair-c.first)
+  decay = tail*tail*tail
+  attack = if age < 12.0 then age/12.0 else 1.0 end
+  return attack*decay*(0.78*body+0.22*decay*decay*strike)
+
+fn _foley_s16 (v:f64) effects(pure)
+  scaled = v*32768.0
+  rounded = i64_from_f64 (scaled+(if scaled < 0.0 then -0.5 else 0.5 end))
+  return min 32767 (max (-32768) rounded)
+
+fn foley_sample (t:FoleyTrack, pair, channel) effects(read)
+  if t == 0 || pair < 0 || pair >= t.frames*_FOLEY_PAIRS || channel < 0 || channel > 1; return 0; end
+  sum = 0.0
+  for c in t.cues
+    if pair >= c.first && pair < c.limit
+      gain = if channel == 0 then c.left else c.right end
+      sum += gain*(_foley_voice c pair)
+    end
+  end
+  return _foley_s16 sum
+
+// Mix one video frame at a time. Skip inactive spans and round once
+// after all overlapping sounds have contributed to each channel.
+fn foley_pcm (t:FoleyTrack) -> bytes effects(alloc)
+  if t == 0; return 0; end
+  pcm = bytes_new (t.frames*_FOLEY_PAIRS*4)
+  block = ptr_cast(f64, buf_alloc (_FOLEY_PAIRS*16))
+  for frame in 0..t.frames
+    mem_set block 0 (_FOLEY_PAIRS*16)
+    start = frame*_FOLEY_PAIRS
+    for c in t.cues
+      lo = max start c.first
+      hi = min (start+_FOLEY_PAIRS) c.limit
+      for pair in lo..hi
+        wave = _foley_voice c pair
+        i = 2*(pair-start)
+        block[i] += c.left*wave
+        block[i+1] += c.right*wave
+      end
+    end
+    for i in 0..(_FOLEY_PAIRS*2)
+      value = _foley_s16 block[i]
+      bytes_push_u8 pcm (value & 255)
+      bytes_push_u8 pcm ((value >> 8) & 255)
+    end
+  end
+  return pcm
+
+test foley_clock_pan_and_random_access
+  t = foley_track 3
+  assert (foley_impact t 33333333 5000000 120.0 0.8 (-1.0) 91)
+  assert (foley_air t 35000000 5000000 2900.0 0.65 1.0 13)
+  pcm = foley_pcm t
+  assert_eq pcm.len 19200
+  fresh = foley_pcm t
+  assert_eq pcm fresh
+  fresh[0] = 255
+  assert_eq pcm[0] 0
+  peak_l = 0
+  peak_r = 0
+  for i in 0..4800
+    pair = 4799-i
+    l = foley_sample t pair 0
+    r = foley_sample t pair 1
+    if pair < 1600 || pair >= 1840; assert_eq l 0; end
+    if pair < 1680 || pair >= 1920; assert_eq r 0; end
+    peak_l = max peak_l (abs l)
+    peak_r = max peak_r (abs r)
+    p = 4*pair
+    assert_eq (pcm[p]+256*pcm[p+1]) (l & 65535)
+    assert_eq (pcm[p+2]+256*pcm[p+3]) (r & 65535)
+  end
+  assert (peak_l > 1000 && peak_r > 1000)
+end
+
+test foley_seed_overlap_and_tail
+  t = foley_track 1
+  a = foley_track 2
+  for i in 0..6
+    assert (foley_impact t 30000000 30000000 1500.0 1.0 0.0 7)
+    assert (foley_impact a 0 30000000 1500.0 1.0 0.0 7)
+  end
+  clipped = 0
+  for i in 0..160
+    v = foley_sample t (1440+i) 0
+    assert_eq v (foley_sample a i 1)
+    if v == 32767 || v == -32768; clipped += 1; end
+  end
+  assert (clipped > 0)
+  pcm = foley_pcm t
+  for i in 1440..1600
+    v = foley_sample t i 0
+    assert_eq (pcm[4*i]+256*pcm[4*i+1]) (v & 65535)
+  end
+  assert_eq (foley_sample t 1600 0) 0
+  x = foley_track 1
+  y = foley_track 1
+  assert (foley_air x 0 30000000 2300.0 1.0 0.0 21)
+  assert (foley_air y 0 30000000 2300.0 1.0 0.0 22)
+  assert_ne (foley_pcm x) (foley_pcm y)
+end
+
+test foley_invalid_cues_are_atomic
+  assert_eq (foley_track 0) 0
+  assert_eq (foley_track 5401) 0
+  // 31,250 ns is exactly 1.5 sample periods. Compute both boundaries
+  // from time zero so the two adjoining cues stay aligned.
+  adjacent = foley_track 1
+  assert (foley_air adjacent 31250 31250 800.0 1.0 0.0 0)
+  assert (foley_air adjacent 62500 31250 800.0 1.0 0.0 1)
+  assert_eq adjacent.cues[0].first 2
+  assert_eq adjacent.cues[0].limit 3
+  assert_eq adjacent.cues[1].first 3
+  assert_eq adjacent.cues[1].limit 5
+  t = foley_track 1
+  nan = f64_from_bits 0x7FF8000000000000
+  assert_eq (foley_air t 0 1000000 nan 0.5 0.0 0) 0
+  assert_eq (foley_air t 0 1000000 1.0 nan 0.0 0) 0
+  assert_eq (foley_air t 0 1000000 1.0 0.5 nan 0) 0
+  assert_eq (foley_air t 0 1000000 1.0 0.5 1.1 0) 0
+  assert_eq (foley_impact t 0 9223372036854775807 10.0 0.5 0.0 0) 0
+  assert_eq (foley_air t 0 1 10.0 0.5 0.0 0) 0
+  assert_eq (foley_air t 33333333 1000000 10.0 0.5 0.0 0) 0
+  assert_eq t.cues.len 0
+  for i in 0..256
+    assert (foley_air t 0 1000000 10.0 0.5 0.0 i)
+  end
+  assert_eq (foley_air t 0 1000000 10.0 0.5 0.0 0) 0
+  assert_eq t.cues.len 256
+end

@@ -1,0 +1,237 @@
+use ./model
+
+// Project actor centers onto a 1920 by 1080 reference image. Counts are
+// actor-frame pairs. Negative margins mean a center is outside the image.
+// Motion is pixels per source frame, attributed to the later frame.
+struct CineReport
+  first: i64
+  frames: i64
+  actors: i64
+  cuts: i64
+  off_frame: i64
+  behind: i64
+  margin_px: f64
+  margin_actor: i64
+  margin_frame: i64
+  motion_px: f64
+  motion_actor: i64
+  motion_frame: i64
+end
+
+struct _CineMark
+  projected: i64
+  x: f64
+  y: f64
+end
+
+// Cursor order breaks ties by the earliest frame, then lowest actor ID.
+fn _scout_center (r:CineReport, prev:_CineMark, frame, actor, x:f64, y:f64, cut) effects(write)
+  mx = 960.0 - (if x < 0.0 then -x else x end)
+  my = 540.0 - (if y < 0.0 then -y else y end)
+  margin = if mx < my then mx else my end
+  if margin < 0.0; r.off_frame += 1; end
+  if r.margin_actor < 0 || margin < r.margin_px
+    r.margin_px = margin
+    r.margin_actor = actor
+    r.margin_frame = frame
+  end
+  if prev.projected && !cut
+    dx = x-prev.x
+    dy = y-prev.y
+    motion = sqrt (dx*dx+dy*dy)
+    if r.motion_actor < 0 || motion > r.motion_px
+      r.motion_px = motion
+      r.motion_actor = actor
+      r.motion_frame = frame
+    end
+  end
+  prev.x = x
+  prev.y = y
+  prev.projected = 1
+
+// Transform around the pivot. The eye lies one orbit distance behind
+// it along the viewing axis. Roll rotates right towards up. The sensor
+// height is 24 mm, so one millimeter spans 1080 / 24 reference pixels.
+fn _scout_frame (f:CineFrame, r:CineReport, marks:Vec<_CineMark>, frame, cut) effects(write)
+  c = f.lens
+  sy = cine_sin c.yaw
+  cy = cine_cos c.yaw
+  sp = cine_sin c.pitch
+  cp = cine_cos c.pitch
+  sr = cine_sin c.roll
+  cr = cine_cos c.roll
+  focal = 45.0*c.focal_mm
+  for i, o in f.parts
+    prev = marks[i]
+    dx = o.x-c.x
+    dy = o.y-c.y
+    dz = o.z-c.z
+    along = sy*dx+cy*dz
+    depth = c.distance+cp*along-sp*dy
+    if depth <= 0.0
+      r.behind += 1
+      prev.projected = 0
+      continue
+    end
+    right = cy*dx-sy*dz
+    up = sp*along+cp*dy
+    x = (cr*right+sr*up)*focal/depth
+    y = (sr*right-cr*up)*focal/depth
+    _scout_center r prev frame i x y cut
+  end
+
+// Source frames are measured at 30 Hz. Keep only one previous projection
+// per actor. A cut (including one between ticks) breaks all motion pairs.
+fn cine_scout (p:CineProgram, first, frames) -> CineReport effects(alloc,trap)
+  if p == 0 || first < 0 || first >= 5400 || frames < 1 || frames > 5400-first; return 0; end
+  if (cine_frame_ns (first+frames-1) 30) >= p.duration_ns; return 0; end
+  f = cine_frame p
+  if f == 0; return 0; end
+  r = alloc CineReport
+  r.first = first
+  r.frames = frames
+  r.actors = f.parts.len
+  r.margin_actor = -1
+  r.margin_frame = -1
+  r.motion_actor = -1
+  r.motion_frame = -1
+  marks = vec_new<_CineMark>
+  for i in 0..r.actors
+    mark = alloc _CineMark
+    vec_push marks mark
+  end
+  cursor = 0
+  for frame in first..(first+frames)
+    t = cine_frame_ns frame 30
+    if !(cine_sample p t f); return 0; end
+    before = cursor
+    while cursor < p.cuts.len && p.cuts[cursor] <= t
+      cursor += 1
+    end
+    if frame > first; r.cuts += cursor-before; end
+    _scout_frame f r marks frame (cursor != before)
+  end
+  return r
+
+fn _scout_move (rig, f:CineFrame) effects(write)
+  c = f.lens
+  c.distance = 108.0
+  c.focal_mm = 24.0
+  c.y = 0.0
+  frame = cine_frame_at f.time_ns 30
+  a = f.parts[0]
+  a.x = if frame < 2 then -100.0 else 70.0 end
+  a.x += 3.0*(f64_from_i64 frame)
+  a.y = 4.0*(f64_from_i64 frame)
+  b = f.parts[1]
+  b.y = 54.0
+  if frame == 1; b.z = -108.0; end
+  if frame == 2; b.z = -109.0; end
+  return 1
+
+test cine_scout_margin_motion_and_cuts
+  p = cine_program "Pan" (cine_ms 200) (fn_ref _scout_move) 0
+  cine_actor p "Runner" STUDIO_BOX
+  cine_actor p "Marker" STUDIO_SPHERE
+  assert cine_cut p (cine_ms 50)
+  r = cine_scout p 0 4
+  assert_ne r 0
+  assert_eq r.frames 4
+  assert_eq r.actors 2
+  assert_eq r.cuts 1
+  assert_eq r.off_frame 2
+  assert_eq r.behind 2
+  assert_eq r.margin_actor 0
+  assert_eq r.margin_frame 0
+  assert (r.margin_px == -40.0)
+  assert_eq r.motion_actor 0
+  assert_eq r.motion_frame 1
+  assert (r.motion_px == 50.0)
+  tail = cine_scout p 2 2
+  assert_eq tail.cuts 0
+  assert_eq tail.first 2
+  assert_eq tail.margin_actor 1
+  assert_eq tail.margin_frame 3
+  assert (tail.margin_px == 0.0)
+  assert_eq tail.motion_frame 3
+  assert (tail.motion_px == 50.0)
+end
+
+fn _scout_orbit (rig, f:CineFrame) effects(write)
+  c = f.lens
+  c.x = 111.0
+  c.y = -50.0
+  c.z = 4.0
+  c.distance = 100.0
+  c.focal_mm = 35.0
+  c.yaw = 1.5707963267948966
+  c.pitch = 0.5235987755982988
+  c.roll = if f.time_ns == 0 then 0.7853981633974483 else -0.7853981633974483 end
+  a = f.parts[0]
+  a.x = 121.0
+  a.y = -30.0
+  a.z = 34.0
+  return 1
+
+test cine_scout_orbit_roll_and_window
+  p = cine_program "Orbit" (cine_ms 100) (fn_ref _scout_orbit) 0
+  cine_actor p "Subject" STUDIO_SPHERE
+  assert cine_cut p (cine_frame_ns 1 30)
+  r = cine_scout p 0 2
+  assert_eq r.cuts 1
+  assert_eq r.off_frame 1
+  assert_eq r.margin_frame 0
+  assert (r.margin_px > -50.602504 && r.margin_px < -50.602503)
+  assert_eq r.motion_actor (-1)
+  assert_eq r.motion_frame (-1)
+  later = cine_scout p 1 2
+  assert_eq later.cuts 0
+  assert_eq later.off_frame 0
+  assert (later.margin_px > 369.397496 && later.margin_px < 369.397497)
+  assert_eq later.motion_frame 2
+  assert (later.motion_px == 0.0)
+  again = cine_scout p 0 2
+  assert (again.margin_px == r.margin_px)
+  assert_eq again.margin_frame r.margin_frame
+end
+
+fn _scout_cross_eye (rig, f:CineFrame) effects(write)
+  if rig; return 0; end
+  c = f.lens
+  c.y = 0.0
+  c.distance = 100.0
+  a = f.parts[0]
+  if f.time_ns > 0; a.x = 10.0; end
+  if (cine_frame_at f.time_ns 30) == 1; a.z = -100.0; end
+  return 1
+
+test cine_scout_invalid_intervals_and_missing_projections
+  p = cine_program "Crossing" (cine_ms 100) (fn_ref _scout_cross_eye) 0
+  assert_eq (cine_scout p 0 1) 0
+  cine_actor p "Subject" STUDIO_TORUS
+  assert_eq (cine_scout p (-1) 1) 0
+  assert_eq (cine_scout p 0 0) 0
+  assert_eq (cine_scout p 0 4) 0
+  assert_eq (cine_scout p 5400 1) 0
+  assert_eq (cine_scout p 1 9223372036854775807) 0
+  r = cine_scout p 0 3
+  assert_eq r.behind 1
+  assert_eq r.off_frame 0
+  assert_eq r.motion_actor (-1)
+  eye = cine_scout p 1 1
+  assert_eq eye.behind 1
+  assert_eq eye.margin_actor (-1)
+  assert_eq eye.margin_frame (-1)
+  bad = cine_program "Failure" (cine_ms 100) (fn_ref _scout_cross_eye) 1
+  cine_actor bad "Subject" STUDIO_TORUS
+  assert_eq (cine_scout bad 0 1) 0
+  full = cine_program "Last frame" (cine_ms 180000) (fn_ref _scout_cross_eye) 0
+  cine_actor full "Subject" STUDIO_TORUS
+  last = cine_scout full 5399 1
+  assert_eq last.margin_frame 5399
+  whole = cine_scout full 0 5400
+  assert_eq whole.frames 5400
+  assert_eq whole.behind 1
+  assert_eq whole.motion_frame 3
+  assert_eq (cine_scout full 0 5401) 0
+end

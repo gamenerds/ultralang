@@ -256,3 +256,139 @@ test studio_exposure_controls_and_repeatable_seeks
   viewport_close v
   studio_close h
 end
+
+test studio_camera_optics_move_and_manual_control
+  // Use a real shot header and a synthetic pick ID at the pointer.
+  h = alloc StudioHost
+  h.width = 1200
+  h.height = 800
+  h.scale = 2
+  v = alloc StudioViewport
+  c = shot_camera
+  v.camera = c
+  v.params = ptr_cast(i32, buf_alloc (SHOT_WORDS*4))
+  s = workspace_create h v
+  d = s.doc
+  document_new d
+  id = document_add d STUDIO_SPHERE
+  o = document_object d id
+  assert document_begin d
+  o.x = 11
+  o.y = 50
+  o.z = 58
+  assert document_camera_key d 0 0 0 100 50 88 400 TRACK_LINEAR
+  a = ptr_cast(i32, buf_alloc (STUDIO_OPTICS_ROW*4))
+  mem_set a 0 (STUDIO_OPTICS_ROW*4)
+  a[0] = 11
+  a[1] = 30
+  a[2] = 1024
+  a[3] = 48000
+  a[8] = 1500
+  a[11] = 900
+  assert document_optics_key d 0 a
+  assert document_commit d
+  workspace_loaded s ACT_OPEN
+  s.left = 0
+  s.top = 0
+  s.right = 512
+  s.bottom = 256
+  v.width = 1024
+  v.height = 512
+  v.ids = ptr_cast(i32, buf_alloc 4)
+  v.ids[0] = id
+  workspace_box s ACT_VIEW 0 0 512 256
+  c.move = workspace_move s
+  c.lens = v.lens
+  assert shot_write c d v.width v.height v.params SHOT_WORDS
+  assert workspace_basis s
+  assert_eq s.basis[1] 1048576
+  assert_eq s.basis[3] (-1048576)
+  s.tool = 1
+  _mouse s UI_EVT_MOUSE_DOWN 0 0
+  _mouse s UI_EVT_MOUSE_DRAG 40 20
+  _mouse s UI_EVT_MOUSE_UP 40 20
+  // The object is 128 units from the eye. A 48 mm lens maps four
+  // logical pixels to one scene unit, with right pointing up and down +X.
+  assert_eq o.x 16
+  assert_eq o.y 60
+  assert_eq o.z 58
+  assert_eq s.follow_keys 1
+  assert document_undo d
+  assert_eq o.x 11
+  rev = d.revision
+  workspace_event s (ui_event_scroll 32.0 32.0 0.0 1.0 0)
+  assert_eq s.follow_keys 0
+  assert_eq s.distance 88
+  c.move = workspace_move s
+  c.lens = v.lens
+  c.yaw = s.yaw
+  c.pitch = s.pitch
+  c.distance = s.distance
+  c.aim = s.aim
+  assert shot_write c d v.width v.height v.params SHOT_WORDS
+  assert_eq v.params[6] (88*OPTIC_UNIT)
+  assert_eq v.params[13] 400
+  assert_eq v.params[14] 88
+  assert_eq v.params[16] (11*OPTIC_UNIT)
+  assert_eq v.params[17] (30*OPTIC_UNIT)
+  assert_eq v.params[18] (1024*OPTIC_UNIT)
+  assert_eq v.params[19] 48000
+  assert_eq v.params[24] 1500
+  assert_eq v.params[27] 900
+  assert_eq d.revision rev
+  assert workspace_action s ACT_RESET
+  assert shot_write c d v.width v.height v.params SHOT_WORDS
+  assert_eq v.params[19] 0
+  assert_eq (workspace_optics s) 0
+end
+
+test studio_camera_optics_rendered_pick
+  h = studio_host 960 628 1
+  v = viewport_create
+  assert_ne h 0
+  assert_ne v 0
+  s = workspace_create h v
+  d = s.doc
+  document_new d
+  id = document_add d STUDIO_SPHERE
+  o = document_object d id
+  assert document_begin d
+  o.x = 145
+  o.y = 100
+  o.z = 220
+  o.size = 10
+  assert document_camera_key d 0 (-1) (-1) 399 100 400 0 TRACK_LINEAR
+  assert document_camera_key d 2 0 0 400 100 400 0 TRACK_HOLD
+  a = ptr_cast(i32, buf_alloc (STUDIO_OPTICS_ROW*4))
+  mem_set a 0 (STUDIO_OPTICS_ROW*4)
+  a[0] = 145
+  a[1] = 220
+  a[2] = 1024
+  a[3] = 50000
+  a[11] = 1000
+  assert document_optics_key d 0 a
+  assert document_optics_key d 2 a
+  assert document_commit d
+  workspace_loaded s ACT_OPEN
+  assert workspace_seek s 1
+  assert workspace_draw s
+  x = (s.left+s.right)/2
+  y = (s.top+s.bottom)/2
+  assert_eq (viewport_pick v (x-s.left) (y-s.top)) id
+  assert_eq v.params[4] (-2048)
+  assert_eq v.params[5] (-2048)
+  assert_eq v.params[6] (399*OPTIC_UNIT+2048)
+  _mouse s UI_EVT_MOUSE_DOWN x y
+  _mouse s UI_EVT_MOUSE_DRAG (x+10) y
+  _mouse s UI_EVT_MOUSE_UP (x+10) y
+  assert workspace_draw s
+  assert_eq s.follow_keys 0
+  assert_eq (viewport_pick v (x-s.left) (y-s.top)) id
+  assert_eq (v.params[4] & (OPTIC_TURN-1)) (OPTIC_TURN-40*OPTIC_UNIT-2048)
+  assert_eq v.params[5] (-2048)
+  assert_eq v.params[6] (399*OPTIC_UNIT+2048)
+  assert_eq v.params[19] 50000
+  assert_eq d.revision s.saved
+  viewport_close v
+  studio_close h
+end

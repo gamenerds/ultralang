@@ -8,6 +8,8 @@ use ../platform/sound
 use UltraEngine/audio/mix
 
 struct CutView
+  half: i64
+  offset_ns: i64
   frame: StudioHost
   mask: StudioHost
   media: StudioMedia
@@ -17,6 +19,9 @@ struct CutView
 end
 
 struct EditSession
+  fps: i64
+  offset_ns: i64
+  shutter: i64
   script: FilmScript
   draft: UiTextField
   previous_text: str
@@ -83,10 +88,21 @@ fn cut_sample (e:EditSession, v:CutView, at) effects(io,state,trap)
     cut_background h c at
   elif film_is_scene c.value
     if v.scene == 0; v.scene = alloc SceneSource; end
-    embedded:bytes = 0
-    if e.script != 0; embedded = film_stage e.script c.value; end
+    asset = film_binding e.script c.value
     draft = v == e.monitor || e.cut.ui.draft
-    if c.trim+c.frames > STUDIO_FRAMES || !(scene_source_frame v.scene (film_relative e.path c.value) embedded h (at-c.start+c.trim) draft)
+    frame = at-c.start+c.trim
+    v.scene.shutter = e.shutter
+    v.scene.fps = e.fps
+    v.scene.half = v.half
+    v.scene.offset_ns = v.offset_ns
+    if asset != 0 && asset.program != 0
+      ok = scene_program_frame v.scene asset c h frame draft
+    else
+      embedded:bytes = 0
+      if asset != 0; embedded = asset.data; end
+      ok = c.trim+c.frames <= STUDIO_FRAMES && (scene_source_frame v.scene (film_relative e.path c.value) embedded h frame draft)
+    end
+    if !ok
       e.cut.message = "Cannot render scene. Check its path, trim and Metal availability."
       return 0
     end
@@ -135,39 +151,60 @@ fn cut_mix (e:EditSession) effects(io,trap)
   if e.mix.clipped; c.message = "Peak overload. Lower the sound levels before export."; end
   return 1
 
-fn cut_open (s:Workspace, path:str, f:Film) -> EditSession effects(io,trap)
+// Load each unique sound once, even across repeated sequences. Keep one
+// entry per cue for the editor's waveform, trim checks and mixer.
+fn _cut_sources (e:EditSession) effects(io)
+  c = e.cut
+  loaded = map_new<str, bytes>
+  total = 0
+  c.sources = vec_new 256
+  for i in 0..c.film.count
+    a = film_get c.film i
+    if a.kind != FILM_AUDIO; vec_push c.sources 0; continue; end
+    b:bytes = 0
+    if map_has loaded a.value
+      b = loaded[a.value]
+    else
+      if e.script != 0; b = film_stage e.script a.value; end
+      if b == 0
+        src = film_relative e.path a.value
+        size = path_stat src src.len
+        if !(film_pcm_fits size a.trim a.frames) || size > 134217728-total; return 0; end
+        b = studio_read src
+        if b == 0 || b.len != size; return 0; end
+      end
+      if b.len > 134217728-total; return 0; end
+      total += b.len
+      loaded[a.value] = b
+    end
+    if !(film_pcm_fits b.len a.trim a.frames); return 0; end
+    vec_push c.sources b
+  end
+  return 1
+
+fn cut_open_script (s:Workspace, path:str, f:Film, script:FilmScript) -> EditSession effects(io,trap)
   if f == 0 || !path.len; return 0; end
   e = alloc EditSession
+  e.shutter = 180
   c = alloc Cut
   e.path = path
+  e.fps = STUDIO_FPS
+  e.script = script
+  e.cut = c
   c.ui = s
   c.film = f
-  c.sources = vec_new 256
   c.captions = 1
   c.uhd = 0
   c.selected = if f.count then 0 else -1 end
   c.message = "Space to play     Left and right to step     Shift for ten frames"
-  total = 0
-  for i in 0..f.count
-    a = film_get f i
-    if a.kind == FILM_AUDIO
-      src = film_relative path a.value
-      n = path_stat src src.len
-      if n <= 0 || n%4 || n > 67108864 || n < (a.frames+a.trim)*6400; return 0; end
-      total += n
-      if total > 134217728; return 0; end
-      b = studio_read src
-      if b == 0 || b.len != n; return 0; end
-      vec_push c.sources b
-    else
-      vec_push c.sources 0
-    end
-  end
-  e.cut = c
+  if !(_cut_sources e); return 0; end
   e.monitor = cut_surface 1
   if e.monitor == 0; return 0; end
   c.preview = e.monitor.frame
   return e
+
+fn cut_open (s:Workspace, path:str, f:Film) -> EditSession effects(io,trap)
+  return cut_open_script s path f 0
 
 fn cut_load (s:Workspace, path:str) -> EditSession effects(io,trap)
   if !path.len || (path_stat path path.len) > 160000; return 0; end
@@ -220,6 +257,7 @@ fn _cut_output (c:Cut) -> CutView effects(io)
 fn cut_still (e:EditSession, target:str) effects(io,state,trap)
   v = _cut_output e.cut
   if v == 0; return 0; end
+  v.offset_ns = e.offset_ns
   ok = (cut_sample e v e.cut.frame) && (studio_png v.frame target)
   cut_release v
   return ok
@@ -238,14 +276,23 @@ fn cut_render (e:EditSession, target:str) effects(io,state,trap)
   if !(cut_mix e) || e.mix.clipped; return 0; end
   v = _cut_output c
   if v == 0; return 0; end
-  m = movie_start v.frame target v.frame.fb.width v.frame.fb.height
+  m = movie_start_rate v.frame target v.frame.fb.width v.frame.fb.height e.fps
   if c.uhd; v.stream = alloc MovieReader; end
   q = movie_queue 0 m
   ok = q != 0
   c.message = "Rendering movie. Escape cancels."
   for frame in 0..c.film.frames
     if !ok; break; end
+    v.half = 0
     ok = (_cut_progress c frame) && (cut_sample e v frame) && (movie_queue_begin q) && (movie_queue_submit q)
+    if ok && e.fps == 60
+      // Re-evaluate authored scenes between edit ticks. Hold decoded
+      // media and overlays without seeking a sequential reader backwards.
+      cue = film_get c.film (film_find c.film FILM_VIDEO frame)
+      v.half = 1
+      if cue != 0 && (film_is_scene cue.value); ok = cut_sample e v frame; end
+      ok = ok && (movie_queue_begin q) && (movie_queue_submit q)
+    end
   end
   ok = movie_queue_end q ok
   if ok
@@ -303,4 +350,37 @@ test film_uhd_export_composites_at_physical_resolution
     end
     cut_release v
   end
+end
+
+test cut_mix_uses_staged_pcm_before_publish
+  data = bytes_new (2*MIX_STRIDE)
+  for i in 0..(2*MIX_STRIDE); bytes_push_u8 data 0; end
+  data[MIX_STRIDE] = 4
+  data[MIX_STRIDE+1] = 8
+  data[MIX_STRIDE+3] = 255
+  shot = film_script "Click"
+  assert film_clip shot "#black" 0 2
+  assert film_pcm shot "Click.pcm" data 1 1 1 500
+  script = film_script "Repeat"
+  assert film_sequence script shot 2
+  e = alloc EditSession
+  e.cut = alloc Cut
+  e.script = script
+  e.cut.film = film_resolve script
+  assert_ne e.cut.film 0
+  assert _cut_sources e
+  assert_eq e.cut.sources.len 4
+  assert cut_mix e
+  assert_eq e.mix.count 2
+  assert_eq e.mix.peak 1026
+  assert_eq e.mix.clipped 0
+  for i in 0..4
+    offset = i*2*MIX_PAIRS
+    assert_eq e.mix.samples[offset] ((i%2)*1026)
+    assert_eq e.mix.samples[offset+1] ((i%2)*(-128))
+  end
+  // The cached source must still cover each occurrence's own trim.
+  cue = film_get e.cut.film 3
+  cue.trim = 2
+  assert_eq (_cut_sources e) 0
 end

@@ -224,6 +224,11 @@ fn _confirm (e:EditSession) effects(io)
 fn _action (e:EditSession, action, modifiers, at) effects(io,state,trap)
   c = e.cut
   if !action; return -1; end
+  if c.read_only
+    if action == CUT_HOME || action == ACT_QUIT; return _leave e ACT_QUIT; end
+    transport = action is CUT_PLAY | CUT_CAPTIONS | CUT_PREV | CUT_NEXT
+    if !transport && (action < CUT_SELECT || action >= CUT_SELECT+256); return -1; end
+  end
   if e.confirm; return _decision e action; end
   if action == ACT_QUIT || action == CUT_HOME || action == CUT_OPEN
     return _leave e action
@@ -297,6 +302,7 @@ fn _key (e:EditSession, key, mods) effects(io,state,trap)
   elif key == UI_KEY_SPACE; action = CUT_PLAY
   elif key == UI_KEY_C; action = CUT_CAPTIONS
   elif key == UI_KEY_ESCAPE
+    if c.read_only; return _leave e ACT_QUIT; end
     e.seeking = 0
     cut_stop e
     c.ui.redraw = 1
@@ -368,6 +374,7 @@ fn _draw (e:EditSession) effects(io,state,trap)
   if s.render
     if !(cut_sample e e.monitor c.frame)
       cut_stop e
+      if c.read_only; println c.message; return 0; end
       h = c.preview
       studio_rect h 0 0 h.width h.height DEEP
       studio_text h (h.width/2-70) (h.height/2-12) 18 1 ROSE "Media offline"
@@ -378,6 +385,14 @@ fn _draw (e:EditSession) effects(io,state,trap)
   if e.confirm; _confirm e; end
   if e.draft != 0; cut_title_draw e; end
   return studio_present s.host
+
+fn cut_preview (e:EditSession, limit) effects(io,state,trap)
+  c = e.cut
+  c.read_only = 1
+  c.selected = film_find c.film FILM_VIDEO c.frame
+  c.scroll = max 0 (c.selected-5)
+  if !(_play e); println c.message; return 1; end
+  return cut_loop e limit
 
 fn cut_loop (e:EditSession, limit) effects(io,state,trap)
   if e == 0 || e.cut == 0 || e.cut.ui == 0; return 0; end
@@ -394,6 +409,7 @@ fn cut_loop (e:EditSession, limit) effects(io,state,trap)
     _tick e now
     if s.redraw
       if !(_draw e)
+        if c.read_only; cut_stop e; return 1; end
         if !c.dirty && e.draft == 0; break; end
         cut_stop e
         c.message = "Display unavailable. Resize to retry or use Command-S to save."
@@ -511,6 +527,27 @@ test film_ruler_transport_hover_and_scroll
   _tick e 5000
   assert_eq c.frame 89
   assert_eq c.playing 0
+end
+
+test film_preview_permits_transport_and_blocks_edits
+  e = _control_case
+  c = e.cut
+  c.read_only = 1
+  assert_eq (_key e UI_KEY_RIGHT UI_MOD_SHIFT) (-1)
+  assert_eq c.frame 10
+  assert_eq (_action e CUT_NEXT 0 0) (-1)
+  assert_eq c.frame 30
+  assert_eq (_key e UI_KEY_C 0) (-1)
+  assert_eq c.captions 0
+  assert_eq (_action e (CUT_MINUS+1) 0 0) (-1)
+  assert_eq (_key e UI_KEY_S UI_MOD_META) (-1)
+  assert_eq (_action e CUT_TITLE 0 0) (-1)
+  assert_eq c.dirty 0
+  assert_eq e.draft 0
+  assert_eq c.message ""
+  assert_eq (film_get c.film 1).frames 40
+  assert_eq (_key e UI_KEY_ESCAPE 0) 0
+  assert_eq (_key e UI_KEY_W UI_MOD_META) 0
 end
 
 test film_dirty_close_is_modal_and_save_failure_keeps_edits

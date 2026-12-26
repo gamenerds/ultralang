@@ -10,6 +10,8 @@ fn metal_film_surface (out:bytes) effects(alloc)
   bytes_push out "    int width, height, count, selected, yaw, pitch, zoom, targetY;\n"
   bytes_push out "    int grid, quality, lens, time256;\n"
   bytes_push out "    int slices, aperture, focus, reserved;\n"
+  bytes_push out "    int targetX, targetZ, roll, focalUM, exposure;\n"
+  bytes_push out "    int lightX, lightY, lightZ, red, green, blue, saturation;\n"
   bytes_push out "    Part parts[32];\n"
   bytes_push out "};\n"
   bytes_push out "\n"

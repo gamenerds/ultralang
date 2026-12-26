@@ -69,7 +69,7 @@ fn workspace_shot (s:Workspace, width, height) effects(io)
   // center-time sample at the requested output resolution.
   v.quality = if s.draft && v.movie then 1 else 8 end
   v.camera.move = workspace_move s
-  v.camera.smooth = v.lens != 0
+  v.camera.smooth = v.lens != 0 || v.camera.manual != 0
   ok = viewport_render v d width height s.yaw s.pitch s.distance
   v.camera.move = 0
   v.camera.smooth = 0
@@ -170,8 +170,12 @@ fn workspace_finish (s:Workspace, accept) effects(io,trap)
     if i >= 3 && i <= 5; value = (value*4096+(if value < 0 then -180 else 180 end))/360; end
     if camera
       if action == ACT_CAMERA; s.yaw = (value*4096/360)&4095
-      elif action == ACT_CAMERA+1; s.pitch = game_clamp (value*4096/360) (-920) 1004
-      else; s.distance = game_clamp value 128 5000
+      elif action == ACT_CAMERA+1; s.pitch = workspace_pitch s (value*4096/360)
+      else; s.distance = workspace_distance s value
+      end
+      if (workspace_optics s) != 0
+        // Typed values replace any fractional part carried from the keys.
+        s.manual[4+action-ACT_CAMERA] = 0
       end
       s.render = 1
       return 1

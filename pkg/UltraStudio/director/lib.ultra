@@ -1,74 +1,43 @@
-use UltraEngine/film
+use ./observe
 use ../film/batch
 
-// Read bounded integer controls from the leading --set NAME VALUE pairs.
-// Keep the portable timeline and scene constructors independent of argv.
-struct Director
-  script: FilmScript
-  settings: i64
-  matched: i64
+struct _DirectorOutput
+  preview: i64
+  timed: i64
+  save: i64
+  paths: Vec<str>
 end
 
-fn director (s:FilmScript) -> Director effects(io)
-  d = alloc Director
-  d.script = s
-  while 1+d.settings*3 < arg_count
-    i = 1+d.settings*3
-    key:str = arg i
-    if key != "--set"; break; end
-    if i+2 >= arg_count || d.settings >= 32
-      film_fail s "Supply up to 32 --set NAME VALUE pairs before the render options."
-      break
-    end
-    d.settings += 1
+fn _director_number (raw:str, digits, low, high) effects(read)
+  if !raw.len || raw.len > digits; return 0; end
+  for c in raw
+    if c < '0' || c > '9'; return 0; end
   end
-  return d
+  n = parse_i64 raw
+  return n >= low && n <= high
 
-fn _integer_literal (raw:str) effects(read)
-  if !raw.len || raw.len > 10; return 0; end
-  start = if raw[0] == 45 then 1 else 0 end
-  for j in start..raw.len
-    if raw[j] < 48 || raw[j] > 57; return 0; end
-  end
-  return raw.len > start
-
-fn director_int (d:Director, name:str, initial, low, high) effects(io)
-  value = initial
-  found = 0
-  for i in 0..d.settings
-    index = i*3+2
-    key:str = arg index
-    if name != key; continue; end
-    raw:str = arg (index+1)
-    if found || !(_integer_literal raw)
-      film_fail d.script "Supply each integer parameter once."
-      return initial
-    end
-    found = 1
-    d.matched |= 1 << i
-    value = parse_i64 (arg_ptr (index+1)) raw.len
-  end
-  if initial < low || initial > high || value < low || value > high
-    println name
-    film_fail d.script "Parameter outside its declared range."
-    return initial
-  end
-  return value
-
-fn _director_outputs (s:FilmScript, project:str, i) effects(io)
-  paths = vec_new 8
-  save = 0
+fn _director_outputs (s:FilmScript, project:str, i) -> _DirectorOutput effects(io)
+  output = alloc _DirectorOutput
+  output.paths = vec_new<str>
+  frame = 0
   while i < arg_count
     key:str = arg i
-    if key == "--save"
-      if save || !(cut_fresh project); return 0; end
-      save = 1
+    if key == "--preview"
+      if output.preview; return 0; end
+      output.preview = 1
+    elif key == "--save"
+      if output.save || !(cut_fresh project); return 0; end
+      output.save = 1
       for j in 0..s.stages.len
         a:FilmStage = vec_get s.stages j
         if !(cut_fresh (film_relative project a.name)); return 0; end
       end
     elif key == "--capture" || key == "--png" || key == "--movie" || key == "--screenshot"
-      i += if key == "--capture" then 2 else 1 end
+      if key == "--capture"
+        i += 1
+        if i >= arg_count || !(_director_number (arg i) 4 1 (s.cursor-frame)); return 0; end
+      end
+      i += 1
       if i >= arg_count; return 0; end
       out:str = arg i
       if !(cut_fresh out) || out == project; return 0; end
@@ -76,54 +45,83 @@ fn _director_outputs (s:FilmScript, project:str, i) effects(io)
         c = film_get s.edit j
         if (c.kind == FILM_VIDEO || c.kind == FILM_AUDIO) && out == (film_relative project c.value); return 0; end
       end
-      for j in 0..paths.len
-        prev:str = vec_get paths j
+      for prev in output.paths
         if out == prev; return 0; end
       end
-      vec_push paths out
-    elif key == "--frame" || key == "--live-ms"
+      vec_push output.paths out
+    elif key == "--at"
       i += 1
       if i >= arg_count; return 0; end
+      ns = studio_seek_ns (arg i) s.cursor
+      if ns < 0; return 0; end
+      frame = cine_frame_at ns STUDIO_FPS
+    elif key == "--fps"
+      i += 1
+      if i >= arg_count || !(film_rate (arg i)); return 0; end
+    elif key == "--frame" || key == "--live-ms" || key == "--shutter"
+      i += 1
+      if i >= arg_count; return 0; end
+      if key == "--live-ms"
+        if output.timed || !(_director_number (arg i) 9 1 999999999); return 0; end
+        output.timed = 1
+      elif key == "--shutter"
+        if !(_director_number (arg i) 3 0 360); return 0; end
+      else
+        if !(_director_number (arg i) 4 0 (s.cursor-1)); return 0; end
+        frame = parse_i64 (arg i)
+      end
     elif key != "--draft" && key != "--final" && key != "--clean" && key != "--4k" && key != "--1080p" && key != "--check"
       return 0
     end
     i += 1
   end
-  return 1
+  if output.timed && !output.preview; return 0; end
+  return output
 
 fn director_run (d:Director) effects(io,state,trap)
   s = d.script
-  if d.matched != (1 << d.settings)-1; film_fail s "Unknown --set parameter."; end
-  f = film_resolve s
-  if f == 0; println s.error; return 1; end
+  if !(director_valid d); println s.error; return 1; end
   i = 1+3*d.settings
   if arg_count <= i
-    println "PROJECT.ufilm [--set NAME VALUE] [--check] [--save] [--4k] [--frame N --png STILL] [--movie MOVIE]"
+    println "PROJECT.ufilm [--set NAME VALUE] [--params | --inspect TIME | --scout | --check] [--preview [--live-ms MS]] [--save] [--4k] [--fps 30|60] [--shutter DEG] [--frame N | --at TIME] [--png STILL] [--movie MOVIE]"
     return 2
   end
   path:str = arg 0
   if path.len <= 6 || path[path.len-6..path.len] != ".ufilm"; println "Supply a .ufilm project path first."; return 2; end
-  if !(_director_outputs s path i); println "Check render options and use fresh output paths in existing folders."; return 2; end
-  h = studio_host 1340 820 1
+  if (arg i) == "--params"
+    if arg_count != i+1; println "Use --params on its own after the settings."; return 2; end
+    return director_inspect d
+  end
+  f = film_resolve s
+  if f == 0; println s.error; return 1; end
+  if (arg i) == "--scout" && arg_count == i+1; return director_scout s f; end
+  if (arg i) == "--inspect" && arg_count == i+2
+    ns = studio_seek_ns (arg (i+1)) f.frames
+    if ns < 0; println "Choose a time within the film in ns, ms or s."; return 2; end
+    return director_sample s f ns
+  end
+  output = _director_outputs s path i
+  if output == 0; println "Check render options and use fresh output paths in existing folders."; return 2; end
+  h = studio_host 1340 820 (!output.preview)
   if h == 0; return 1; end
-  e = cut_open (workspace_create h 0) path f
+  e = cut_open_script (workspace_create h 0) path f s
   if e == 0
     println "Cannot open the timeline. Check audio files relative to the project."
     studio_close h
     return 1
   end
-  e.script = s
-  status = film_options e 1 i
+  e.cut.read_only = output.preview
+  status = film_options e (!output.preview) i
   cut_close e
   studio_close h
   return status
 
-test director_integer_syntax
-  assert _integer_literal "-4096"
-  assert _integer_literal "0"
-  assert_eq (_integer_literal "") 0
-  assert_eq (_integer_literal "-") 0
-  assert_eq (_integer_literal "1.5") 0
-  assert_eq (_integer_literal "4000ms") 0
-  assert_eq (_integer_literal "999999999999") 0
+test director_render_numbers
+  assert _director_number "0" 3 0 360
+  assert _director_number "360" 3 0 360
+  assert_eq (_director_number "361" 3 0 360) 0
+  assert_eq (_director_number "0360" 3 0 360) 0
+  assert_eq (_director_number "0" 9 1 999999999) 0
+  assert_eq (_director_number "300ms" 9 1 999999999) 0
+  assert _director_number "300" 9 1 999999999
 end

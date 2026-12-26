@@ -16,6 +16,37 @@ fn _shot_interval (d:StudioDocument, time) effects(read)
 fn _shot_mix (a, b, u) effects(pure)
   return a+(((b-a)*u+32768) >> 16)
 
+// Baked actors have one key per edit frame. Between the last pose of a
+// take and the next cut, there is no later pose on the same side to mix
+// with. Hold just that final frame, even when the camera held for longer.
+fn shot_actor_time (d:StudioDocument, center, time) effects(read)
+  if d == 0 || !d.optics_count || d.camera_count < 2 || d.camera_count > STUDIO_FRAMES; return time; end
+  base = _shot_interval d center
+  keys = d.camera
+  if base && keys[base-STUDIO_CAMERA_ROW+7] == TRACK_HOLD
+    time = max time (keys[base]*256)
+  end
+  next = base+STUDIO_CAMERA_ROW
+  if keys[base+7] == TRACK_HOLD && next < d.camera_count*STUDIO_CAMERA_ROW
+    time = min time ((keys[next]-1)*256)
+  end
+  return time
+
+// An empty optics row selects the default lens. Keep that choice fixed
+// for a whole exposure, and never interpolate towards the zero sentinel.
+fn _shot_optics (keys:ptr i32, p:ptr i32, base, left, right, u) effects(write)
+  a = (left/STUDIO_CAMERA_ROW)*STUDIO_OPTICS_ROW
+  b = (right/STUDIO_CAMERA_ROW)*STUDIO_OPTICS_ROW
+  center = (base/STUDIO_CAMERA_ROW)*STUDIO_OPTICS_ROW
+  if !keys[a+3] || !keys[b+3] || !keys[center+3]
+    a = center
+    b = center
+  end
+  for j in 0..STUDIO_OPTICS_ROW
+    scale = if j < 3 then OPTIC_UNIT else 1 end
+    p[16+j] = _shot_mix (keys[a+j]*scale) (keys[b+j]*scale) u
+  end
+
 // Integrate camera motion per shutter slice. A hold into the next key is
 // an instantaneous cut. No sample can see across that cut. Discrete changes
 // between a default and an explicit lens setting use the center clock.
@@ -44,4 +75,79 @@ fn shot_path (d:StudioDocument, p:ptr i32, center, time) effects(write)
   aperture = keys[left+6]
   p[14] = if focus && keys[right+5] then _shot_mix focus keys[right+5] u else keys[base+5] end
   p[13] = if aperture >= 0 && keys[right+6] >= 0 then _shot_mix aperture keys[right+6] u else keys[base+6] end
+  if d.optics_count; _shot_optics d.optics p base left right u; end
   return 1
+
+test shot_optics_fractional_pose_and_easing
+  d = document_create
+  assert document_camera_key d 0 0 0 500 100 0 (-1) TRACK_LINEAR
+  assert document_camera_key d 8 0 0 500 100 0 (-1) TRACK_EASE
+  assert document_camera_key d 16 0 0 500 100 0 (-1) TRACK_HOLD
+  v = ptr_cast(i32, buf_alloc (STUDIO_OPTICS_ROW*4))
+  mem_set v 0 (STUDIO_OPTICS_ROW*4)
+  v[0] = -1
+  v[1] = 5
+  v[2] = -4096
+  v[3] = 35000
+  v[4] = -2000
+  assert document_optics_key d 0 v
+  assert document_optics_key d 16 v
+  v[0] = 0
+  v[1] = -2
+  v[2] = 4096
+  v[3] = 85000
+  v[4] = 1000
+  for j in 5..STUDIO_OPTICS_ROW
+    v[j] = 100*j
+  end
+  assert document_optics_key d 8 v
+  p = ptr_cast(i32, buf_alloc ((16+STUDIO_OPTICS_ROW)*4))
+  assert shot_path d p (4*256) (4*256+128)
+  assert_eq p[16] (-1792)
+  assert_eq p[17] 4352
+  assert_eq p[18] (512*OPTIC_UNIT)
+  assert_eq p[19] 63125
+  assert_eq p[20] (-312)
+  for j in 5..STUDIO_OPTICS_ROW
+    assert_eq p[16+j] ((100*j*9+8)/16)
+  end
+  assert shot_path d p (10*256) (10*256)
+  assert_eq p[16] (-640)
+  assert_eq p[19] 77188
+  assert shot_path d p (20*256) (20*256)
+  assert_eq p[16] (-OPTIC_UNIT)
+  assert_eq p[19] 35000
+  assert_eq d.frame 0
+end
+
+test shot_optics_cuts_and_default_lens
+  d = document_create
+  assert document_camera_key d 0 0 0 500 100 0 (-1) TRACK_HOLD
+  assert document_camera_key d 8 0 0 500 100 0 (-1) TRACK_LINEAR
+  assert document_camera_key d 16 0 0 500 100 0 (-1) TRACK_LINEAR
+  v = ptr_cast(i32, buf_alloc (STUDIO_OPTICS_ROW*4))
+  mem_set v 0 (STUDIO_OPTICS_ROW*4)
+  v[3] = 85000
+  assert document_optics_key d 0 v
+  v[3] = 35000
+  assert document_optics_key d 8 v
+  p = ptr_cast(i32, buf_alloc ((16+STUDIO_OPTICS_ROW)*4))
+  assert shot_path d p (8*256-1) (8*256+64)
+  assert_eq p[19] 85000
+  assert shot_path d p (8*256) (8*256-64)
+  assert_eq p[19] 35000
+  assert shot_path d p (12*256) (12*256)
+  assert_eq p[19] 35000
+  assert shot_path d p (16*256-1) (16*256+64)
+  assert_eq p[19] 35000
+  assert shot_path d p (16*256) (16*256-64)
+  assert_eq p[19] 0
+  v[3] = 0
+  assert document_optics_key d 8 v
+  v[3] = 50000
+  assert document_optics_key d 16 v
+  assert shot_path d p (16*256-1) (16*256+64)
+  assert_eq p[19] 0
+  assert shot_path d p (16*256) (16*256-64)
+  assert_eq p[19] 50000
+end

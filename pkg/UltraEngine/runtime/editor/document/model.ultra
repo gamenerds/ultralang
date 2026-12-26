@@ -16,6 +16,7 @@ const STUDIO_FPS = 30
 const STUDIO_HISTORY = 32
 const STUDIO_ROW = 12
 const STUDIO_CAMERA_ROW = 8
+const STUDIO_OPTICS_ROW = 12
 
 struct StudioObject
   kind: i64
@@ -63,6 +64,8 @@ struct StudioDocument
   sequence: i64
   camera: ptr i32
   camera_count: i64
+  optics: ptr i32
+  optics_count: i64
 end
 
 // Camera rows are packed in increasing frame order, one row per keyed
@@ -72,6 +75,23 @@ fn doc_valid_camera_key (frame, yaw, pitch, distance, aim, focus, aperture, curv
   if pitch < -1000 || pitch > 1000 || distance < 1 || distance > 50000; return 0; end
   if aim < -50000 || aim > 50000 || focus < 0 || focus > 50000; return 0; end
   return aperture >= -1 && aperture <= 32000 && curve >= 0 && curve <= 2
+
+// One optics row per camera key. Only a completely empty row disables
+// the extension. The fourth word is the focal length in thousandths of mm.
+fn doc_valid_optics (p:ptr i32, at) effects(read)
+  if !p[at+3]
+    for i in 0..STUDIO_OPTICS_ROW
+      if p[at+i]; return 0; end
+    end
+    return 1
+  end
+  if (abs p[at]) > 4096 || (abs p[at+1]) > 4096 || (abs p[at+2]) > 32768; return 0; end
+  if p[at+3] < 5000 || p[at+3] > 300000 || (abs p[at+4]) > 8000; return 0; end
+  for axis in 0..3
+    if (abs p[at+5+axis]) > 4096; return 0; end
+    if p[at+8+axis] < 0 || p[at+8+axis] > 16000; return 0; end
+  end
+  return p[at+11] >= 0 && p[at+11] <= 3000
 
 fn document_role_name (role) -> str effects(read)
   if role == STUDIO_SCENERY; return "Scenery"; end

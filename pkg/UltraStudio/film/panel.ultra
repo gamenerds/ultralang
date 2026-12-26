@@ -96,6 +96,13 @@ fn _toolbar (c:Cut) effects(io)
   s = c.ui
   w = s.host.width
   slab s 0 0 w 37 0x141519
+  if c.read_only
+    studio_mark s 12 8
+    heading s 44 11 "Preview"
+    _fit s 126 11 (w-220) 13 1 TEXT c.film.name
+    if w >= 220; button s ACT_QUIT (w-79) 6 68 25 "Close" 0; end
+    return 1
+  end
   if w < 500
     button s CUT_HOME 5 6 68 25 "Projects" 0
     button s CUT_OPEN 78 6 46 25 "Open" 2
@@ -192,7 +199,7 @@ fn _monitor (c:Cut, left, right, bottom) effects(io,trap)
     q = film_get c.film active
     _fit s (left+87) 45 (w-259) 11 0 QUIET (_caption q)
   end
-  if w >= 253
+  if w >= 253 && !c.read_only
     button s CUT_RESOLUTION (right-164) 40 158 22 (if c.uhd then "Output   4K  ·  30 fps" else "Output   1080p  ·  30 fps" end) 0
   end
   if src == 0 || src.disposed || !src.context || w < 2 || bottom < 67; return 0; end
@@ -573,12 +580,14 @@ fn _status (c:Cut) effects(io,trap)
     note s 11 (y+5) (if c.uhd then "Click to export at 1080p." else "Click to export at 4K." end)
   elif c.message != 0 && c.message.len
     _fit s 11 (y+5) (max 40 (w-169)) 11 0 TEXT c.message
+  elif c.read_only && w >= 510
+    note s 11 (y+5) "Space to play or pause     Drag the ruler to scrub     Esc to close"
   elif w >= 510
     note s 11 (y+5) "Select a cue to edit    ·    Drag the time ruler to scrub    ·    Space to play"
   end
   if w >= 300
     _clock s (w-147) (y+5) QUIET c.film.frames
-    studio_text s.host (w-76) (y+5) 11 1 (if c.dirty then GOLD else MINT end) (if c.dirty then "Modified" else "Saved" end)
+    studio_text s.host (w-76) (y+5) 11 1 (if c.dirty then GOLD else MINT end) (if c.read_only then "Read only" elif c.dirty then "Modified" else "Saved" end)
   end
   return 1
 
@@ -596,13 +605,14 @@ fn cut_draw (c:Cut) effects(io,trap)
   slab s 0 0 w height DEEP
   _toolbar c
   if w < 340 || height < 295
-    if height > 55; note s 11 46 "Enlarge the window to edit."; end
+    if height > 55; note s 11 46 "Enlarge the window to view the timeline."; end
     return 1
   end
   row = max 18 (min 47 ((height-355)/11))
   top = height-87-row*5
   left = if w >= 1170 then 270 elif w >= 878 then 216 else 0 end
   right = if w >= 1170 then w-287 elif w >= 650 then w-240 else w end
+  if c.read_only; right = w; end
   if top < 280; left = 0; right = w; end
   s.left = left
   s.right = right
@@ -673,6 +683,16 @@ test film_panel_matches_hits_to_cues_and_edits
     assert_eq (_present s (CUT_PLUS+8)) 0
     assert_eq (_present s (CUT_MINUS+3)) 1
     assert_eq (_present s (CUT_MINUS+2)) 1
+    c.read_only = 1
+    assert cut_draw c
+    assert _present s CUT_PLAY
+    assert _present s CUT_SEEK
+    assert _present s ACT_QUIT
+    assert_eq (_present s CUT_SAVE) 0
+    assert_eq (_present s CUT_APPEND) 0
+    assert_eq (_present s CUT_EXPORT) 0
+    assert_eq (_present s (CUT_MINUS+2)) 0
+    c.read_only = 0
     c.progress = 30
     assert_eq (cut_draw c) 1
     assert_eq s.hits 0

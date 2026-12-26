@@ -5,6 +5,12 @@ use ../platform
 // Keep one decoded document and one Metal viewport per monitor or
 // export. A seek re-evaluates the keyed scene at absolute clip time.
 struct SceneSource
+  fps: i64
+  half: i64
+  offset_ns: i64
+  program: CineProgram
+  sample: CineFrame
+  shutter: i64
   view: StudioViewport
   doc: StudioDocument
   path: str
@@ -31,6 +37,37 @@ fn _stage_load (source:SceneSource, path:str, embedded:bytes) effects(io,trap)
   d.selected = -1
   return 1
 
+// Round the absolute time once. Adding 16,666,667 ns to every 30 Hz
+// timestamp would miss some half-frame centers by one nanosecond.
+fn _scene_time (source:SceneSource, frame) effects(read)
+  return film_sample_ns frame source.half source.offset_ns
+
+fn _scene_subframe (source:SceneSource) effects(read)
+  if source.half; return 128; end
+  return min 255 ((source.offset_ns*STUDIO_FPS*256+500000000)/1000000000)
+
+fn scene_program_frame (source:SceneSource, stage:FilmStage, cue:FilmCue, h:StudioHost, frame, draft) effects(io,trap)
+  if frame < 0 || frame >= stage.frames || cue.trim+cue.frames > stage.frames; return 0; end
+  first = cine_frame_ns (stage.first+cue.trim) STUDIO_FPS
+  last = cine_frame_ns (stage.first+cue.trim+cue.frames) STUDIO_FPS
+  if source.program != stage.program
+    source.sample = cine_frame stage.program
+    if source.sample == 0; return 0; end
+    source.program = stage.program
+  end
+  if source.view == 0; source.view = viewport_create; end
+  v = source.view
+  w = h.fb.width
+  height = h.fb.height
+  if v == 0 || !(viewport_reserve v (w*height)); return 0; end
+  v.quality = if draft then 1 else 8 end
+  t = _scene_time source (stage.first+frame)
+  fps = if source.fps then source.fps else STUDIO_FPS end
+  if !(cine_write_range stage.program source.sample t first last fps source.shutter v.quality w height v.params (SHOT_WORDS*OPTIC_SLICES)); return 0; end
+  if !(viewport_submit v w height); return 0; end
+  mem_copy h.pixels v.pixels (w*height*4)
+  return 1
+
 fn scene_source_frame (source:SceneSource, path:str, embedded:bytes, h:StudioHost, frame, draft) effects(io,trap)
   if frame < 0 || frame >= STUDIO_FRAMES; return 0; end
   if source.doc == 0; source.doc = document_create; end
@@ -41,15 +78,37 @@ fn scene_source_frame (source:SceneSource, path:str, embedded:bytes, h:StudioHos
     if source.view == 0; return 0; end
   end
   v = source.view
+  v.shutter = source.shutter
   v.lens = 1
   v.movie = 1
   v.grid = 0
   v.camera.move = 1
+  v.camera.fps = if source.fps then source.fps else STUDIO_FPS end
+  v.camera.subframe = _scene_subframe source
   v.camera.smooth = 1
   v.quality = if draft then 1 else 8 end
   if !(viewport_render v source.doc h.fb.width h.fb.height 0 0 490); return 0; end
   mem_copy h.pixels v.pixels (v.width*v.height*4)
   return 1
+
+test stage_half_frame_and_subframe_clock
+  source = alloc SceneSource
+  source.fps = 60
+  for frame in 0..FILM_LIMIT
+    source.half = 0
+    assert_eq (_scene_time source frame) (cine_frame_ns frame 30)
+    source.half = 1
+    assert_eq (_scene_time source frame) (cine_frame_ns (frame*2+1) 60)
+    assert_eq (_scene_subframe source) 128
+  end
+  assert_eq (_scene_time source 2) 83333333
+  source.half = 0
+  source.offset_ns = 1234567
+  assert_eq (_scene_time source 2) 67901234
+  assert_eq (_scene_subframe source) 9
+  source.offset_ns = 33333333
+  assert_eq (_scene_subframe source) 255
+end
 
 test stage_seeks_in_memory_and_recovers_from_a_bad_file
   if (ui_macos_available) && (metal_available)
@@ -68,10 +127,17 @@ test stage_seeks_in_memory_and_recovers_from_a_bad_file
     assert_ne color 0
     assert scene_source_frame v "A.uestudio" b h 17 1
     assert_eq v.doc.frame 17
+    v.fps = 60
+    v.half = 1
+    assert scene_source_frame v "A.uestudio" b h 17 1
+    assert_eq v.view.camera.fps 60
+    assert_eq v.view.camera.subframe 128
+    v.half = 0
     broken = bytes_new 4
     bytes_push broken "nope"
     assert_eq (scene_source_frame v "B.uestudio" broken h 4 1) 0
     assert scene_source_frame v "A.uestudio" b h 51 1
+    assert_eq v.view.camera.subframe 0
     assert_eq h.pixels[27*96+48] color
     assert_eq (scene_source_frame v "A.uestudio" b h STUDIO_FRAMES 1) 0
     scene_source_close v

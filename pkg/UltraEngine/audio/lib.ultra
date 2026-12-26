@@ -1,3 +1,4 @@
+use UltraEngine/audio/foley
 use UltraEngine/audio/mixer
 
 test audio_interpolation_and_generation

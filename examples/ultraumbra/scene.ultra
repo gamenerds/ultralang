@@ -1,0 +1,97 @@
+use UltraEngine/film
+
+// Evaluate a kinetic sun at an arbitrary instant. The rig holds design
+// choices only. Nothing on it advances with the playhead.
+struct Orrery
+  impact: i64
+  rate: f64
+  finish: i64
+  blades: i64
+end
+
+fn _iris (r:Orrery, f:CineFrame, pulse:f64, open:f64) effects(write)
+  spin = f.t*r.rate
+  for i in 0..r.blades
+    blade = f.parts[6+i]
+    a = (f64_from_i64 i)*6.283185307179586/(f64_from_i64 r.blades)
+    a = a+spin*0.32+open*0.92
+    odd = (i&1) == 1
+    radius = if odd then 72.0 else 62.0 end
+    radius = radius+open*21.0+pulse*3.0
+    blade.x = radius*cine_cos a
+    blade.y = 108.0+radius*cine_sin a
+    blade.z = 17.0*cine_sin (a*3.0+spin)
+    blade.size = if odd then 7.5 else 5.0 end
+    blade.yaw = a+spin
+    blade.roll = a+open*1.57
+    blade.rgb = if odd then r.finish else 0xffdeb2 end
+    blade.metal = 0.98
+    blade.glow = 0.04+pulse*0.78
+  end
+  return 1
+
+fn sunlight (r:Orrery, f:CineFrame) effects(write)
+  ns = f.time_ns
+  spin = f.t*r.rate
+  open = cine_ease (cine_ramp ns r.impact (r.impact+1300000000))
+  pulse = 0.0
+  if ns >= r.impact
+    pulse = 1.0-cine_ramp ns r.impact (r.impact+820000000)
+    pulse = pulse*pulse
+  end
+  sun = f.parts[0]
+  sun.y = 108.0
+  sun.size = 34.0+7.0*pulse
+  sun.yaw = spin
+  sun.rgb = if ns < r.impact then 0x318fb5 else 0xff8d28 end
+  sun.glow = 0.31+0.56*pulse+0.11*open
+  sun.metal = 0.27
+  for i in 0..5
+    ring = f.parts[1+i]
+    k = f64_from_i64 i
+    ring.y = sun.y
+    ring.size = 40.0+9.5*k+k*6.0*open
+    ring.minor = if i == 0 || i == 4 then 2.2 else 1.0 end
+    ring.rgb = if i == 1 then 0x89c4db else r.finish end
+    ring.metal = 0.93
+    ring.pitch = 1.5708+(0.11+k*0.33)*(cine_sin (spin+1.65*k))*(1.0-0.93*open)
+    ring.yaw = (k*0.54-0.9)*(cine_cos (spin+1.31*k))*(1.0-open)
+    ring.glow = pulse*0.7
+  end
+  _iris r f pulse open
+  // A close tracking pass. Cut on contact and pull away, keeping the
+  // core in focus as the moving light crosses the polished rings.
+  c = f.lens
+  if ns < r.impact
+    u = cine_ease (cine_ramp ns 0 r.impact)
+    x = cine_bezier (-251.0) (-120.0) 85.0 128.0 u
+    if !(cine_look_at c x (166.0-u*44.0) (-282.0+u*116.0) 0.0 sun.y 0.0); return 0; end
+    c.roll = -0.23+u*0.38
+    c.focal_mm = 39.0+9.0*u
+    c.focus = c.focus-31.0
+  else
+    u = cine_ease (cine_ramp ns r.impact f.duration_ns)
+    if !(cine_look_at c (-37.0+u*54.0) (sun.y+75.0-72.0*u) (-261.0-216.0*u) 0.0 sun.y 0.0); return 0; end
+    c.roll = -0.54*(1.0-u)
+    c.focal_mm = 34.0+u*7.0
+    c.focus = c.focus-18.0
+  end
+  c.aperture = 2.1-0.8*open
+  c.saturation = 1.06+0.15*pulse
+  c.exposure = -0.58+1.3*pulse
+  f.light.x = 143.0*cine_cos (spin*1.3)
+  f.light.y = 152.0+40.0*cine_sin spin
+  f.light.z = -61.0
+  f.light.red = 1.0+5.0*pulse+open
+  f.light.green = 0.92+2.0*pulse
+  f.light.blue = 2.1-1.78*open
+  return 1
+
+fn orrery_program (r:Orrery) -> CineProgram effects(alloc)
+  if r == 0 || r.blades < 3 || r.blades > 26; return 0; end
+  p = cine_program "Umbra" (cine_ms 5000) (fn_ref sunlight) r
+  if !(cine_cut p r.impact); return 0; end
+  cine_actor p "Sun" STUDIO_SPHERE
+  for i in 0..5; cine_actor p "Orbital" STUDIO_TORUS; end
+  for i in 0..r.blades; cine_actor p "Point" STUDIO_BOX; end
+  return p

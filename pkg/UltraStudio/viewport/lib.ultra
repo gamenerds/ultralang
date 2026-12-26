@@ -135,6 +135,12 @@ fn viewport_render (v:StudioViewport, d:StudioDocument, width, height, yaw, pitc
   c.grid = v.grid
   c.quality = v.quality
   if !(shot_write c d width height v.params (SHOT_WORDS*OPTIC_SLICES)); return 0; end
+  return viewport_submit v width height
+
+// Submit the same bounded stage packet for editable and functional shots.
+fn viewport_submit (v:StudioViewport, width, height) effects(io)
+  if v == 0 || v.ctx == 0 || width < 1 || height < 1 || width > 8192 || height > 8192; return 0; end
+  if width*height > v.capacity || v.params[0] != width || v.params[1] != height; return 0; end
   if metal_launch_2d v.ctx v.pipeline ((width+7)/8) ((height+7)/8) 8 8 v.buffers v.scalars
     return 0
   end

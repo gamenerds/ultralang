@@ -1,5 +1,7 @@
 # UltraStudio
 
+[Direct a scene in Ultra](../UltraEngine/film/cinema/) or try [UltraUmbra](../../examples/ultraumbra/). Use the [director commands](director/) to inspect a time, check framing, preview the live scene, render at 30 or 60 fps or save an editable project.
+
 [Perform an interactive shot](../../examples/ultrarelay/) with `director_play take channel limit_ms`. A click or Space sends payload 1 to the chosen channel, R restarts and Esc cancels. Pass 0 for the full duration. The [recording](../UltraEngine/runtime/program/) can be resampled, baked or cut into a film.
 
 [Write a movie in Ultra](../UltraEngine/film/) and open its generated timeline and scenes here. Use `--film PROJECT.ufilm --check` to check the cut, then `--draft` or `--final` to select the sampling quality for embedded 3D scenes.

@@ -1,0 +1,203 @@
+// Signed nanoseconds on a continuous timeline, with frame zero at time zero.
+use std/float64 as floats
+
+const _CINE_MAX = 9223372036854775807
+const _CINE_MIN = 0x8000000000000000
+
+fn cine_ms (n) effects(pure)
+  if n > _CINE_MAX/1000000; return _CINE_MAX; end
+  if n < _CINE_MIN/1000000; return _CINE_MIN; end
+  return n*1000000
+
+fn cine_seconds (ns) -> f64 effects(pure)
+  return (f64_from_i64 ns)/1000000000.0
+
+// For exceptional tempos or very large indices, accumulate the quotient
+// and remainder of |tick| * period / rate one index bit at a time.
+// The leading bit of the magnitude is significant even for i64 minimum.
+fn _cine_wide_tick (tick, period, rate) effects(pure)
+  limit = if tick < 0 then _CINE_MIN else _CINE_MAX end
+  step = i64_from_f64 ((f64_from_i64 period)/(f64_from_i64 rate))
+  extra = period-step*rate
+  magnitude = abs tick
+  ns = 0
+  rem = 0
+  for i in 0..64
+    if ns > _CINE_MAX/2; return limit; end
+    ns += ns
+    if rem >= rate-rem
+      rem -= rate-rem
+      ns += 1
+    else
+      rem += rem
+    end
+    if (magnitude >> (63-i)) & 1
+      if ns > _CINE_MAX-step; return limit; end
+      ns += step
+      if rem >= rate-extra
+        if ns == _CINE_MAX; return limit; end
+        rem -= rate-extra
+        ns += 1
+      else
+        rem += extra
+      end
+    end
+  end
+  if rem >= rate-rem
+    if ns == _CINE_MAX; return limit; end
+    ns += 1
+  end
+  return if tick < 0 then -ns else ns end
+
+// Split off whole periods before rounding the fraction. With this bound
+// even 32768 * 60 billion fits in 51 bits, so each floating quotient
+// truncates exactly. Only the sub-period numerator needs rounding.
+fn _cine_tick (tick, period, rate) effects(pure)
+  if rate < 1; return 0; end
+  if rate > 32768 || tick < -4503599627370496 || tick > 4503599627370496
+    return _cine_wide_tick tick period rate
+  end
+  n = abs tick
+  divisor = f64_from_i64 rate
+  whole = i64_from_f64 ((f64_from_i64 n)/divisor)
+  if whole >= _CINE_MAX/60000000000; return _cine_wide_tick tick period rate; end
+  fraction = (n-whole*rate)*period + rate/2
+  ns = whole*period + (i64_from_f64 ((f64_from_i64 fraction)/divisor))
+  return if tick < 0 then -ns else ns end
+
+fn cine_frame_ns (frame, fps) effects(pure)
+  if fps > 240; return 0; end
+  return _cine_tick frame 1000000000 fps
+
+fn cine_beat_ns (beat, bpm) effects(pure)
+  return _cine_tick beat 60000000000 bpm
+
+// The last rounded boundary at or before ns is the last ideal one
+// strictly before ns + 0.5. No supported fps has half-nanosecond ties.
+fn cine_frame_at (ns, fps) effects(pure)
+  if fps < 1 || fps > 240; return 0; end
+  sec = ns/1000000000
+  rem = ns%1000000000
+  if rem < 0
+    sec -= 1
+    rem += 1000000000
+  end
+  return sec*fps + ((2*rem+1)*fps-1)/2000000000
+
+// Midpoint of a shutter slice. Clamp each timestamp to its own shot
+// after moving it, including when the exposure reaches beyond i64.
+fn cine_shutter_ns (center_ns, fps, degrees, index, count, start_ns, end_ns) effects(pure)
+  if end_ns <= start_ns; return start_ns; end
+  offset = 0
+  if fps >= 1 && fps <= 240 && degrees > 0 && degrees <= 360 && count >= 1 && count <= 64 && index >= 0 && index < count
+    slice = 2*index+1-count
+    divisor = 720*count*fps
+    numerator = (abs slice)*degrees*1000000000 + divisor/2
+    offset = i64_from_f64 ((f64_from_i64 numerator)/(f64_from_i64 divisor))
+    if slice < 0; offset = -offset; end
+  end
+  if offset > 0 && center_ns > _CINE_MAX-offset; return end_ns-1; end
+  if offset < 0 && center_ns < _CINE_MIN-offset; return start_ns; end
+  return max start_ns (min (end_ns-1) (center_ns+offset))
+
+// Subtract integer keys before converting to preserve short moves late
+// in a long shot. Only distances above i64 maximum cross zero widely.
+fn _cine_distance (lo, hi) -> f64 effects(pure)
+  if hi-lo < 0; return (f64_from_i64 hi)-(f64_from_i64 lo); end
+  return f64_from_i64 (hi-lo)
+
+fn cine_ramp (ns, start_ns, end_ns) -> f64 effects(pure)
+  if ns < start_ns; return 0.0; end
+  if ns >= end_ns; return 1.0; end
+  return (_cine_distance start_ns ns)/(_cine_distance start_ns end_ns)
+
+fn cine_ease (u:f64) -> f64 effects(pure)
+  if u <= 0.0; return 0.0; end
+  if u >= 1.0; return 1.0; end
+  return u*u*(3.0-2.0*u)
+
+fn cine_mix (a:f64, b:f64, u:f64) -> f64 effects(pure)
+  return (1.0-u)*a + u*b
+
+// De Casteljau interpolation for a scalar coordinate of a cubic path.
+fn cine_bezier (a:f64, b:f64, c:f64, d:f64, u:f64) -> f64 effects(pure)
+  ab = cine_mix a b u
+  bc = cine_mix b c u
+  cd = cine_mix c d u
+  return cine_mix (cine_mix ab bc u) (cine_mix bc cd u) u
+
+fn cine_sin (radians:f64) -> f64 effects(pure)
+  return f64_from_bits (floats.f64_sin (f64_bits radians))
+
+fn cine_cos (radians:f64) -> f64 effects(pure)
+  return f64_from_bits (floats.f64_cos (f64_bits radians))
+
+test cine_ticks_and_containing_frame
+  assert_eq (cine_frame_ns 1 24) 41666667
+  assert_eq (cine_frame_ns 2 24) 83333333
+  assert_eq (cine_frame_ns (-1) 24) (-41666667)
+  for fps in 1..241
+    for i in 0..3
+      frame = (i-1)*1000000001
+      t = cine_frame_ns frame fps
+      assert_eq (cine_frame_at t fps) frame
+      assert_eq (cine_frame_at (t-1) fps) (frame-1)
+      assert_eq (cine_frame_at (t+1) fps) frame
+    end
+  end
+  assert_eq (cine_frame_ns 10 0) 0
+  assert_eq (cine_frame_at 1000000000 241) 0
+end
+
+test cine_beats_and_saturation
+  assert_eq (cine_ms (-500)) (-500000000)
+  assert ((cine_seconds (cine_ms 250)) == 0.25)
+  assert_eq (cine_ms _CINE_MIN) _CINE_MIN
+  assert_eq (cine_ms _CINE_MAX) _CINE_MAX
+  assert_eq (cine_beat_ns 1 127) 472440945
+  assert_eq (cine_beat_ns (-1) 4096) (-14648438)
+  assert_eq (cine_beat_ns 127 127) 60000000000
+  assert_eq (cine_beat_ns 23 0) 0
+  assert_eq (cine_beat_ns 1234567890123456789 555555555555) 133333332133466667
+  assert_eq (cine_beat_ns _CINE_MAX 60000000001) 9223372036701052940
+  assert_eq (cine_beat_ns _CINE_MIN _CINE_MAX) (-60000000000)
+  assert_eq (cine_frame_at _CINE_MAX 240) 2213609288845
+  assert_eq (cine_frame_at _CINE_MIN 240) (-2213609288846)
+  assert_eq (cine_frame_ns 2213609288845 240) 9223372036854166667
+  assert_eq (cine_frame_ns 2213609288846 240) _CINE_MAX
+  assert_eq (cine_frame_ns (-2213609288846) 240) _CINE_MIN
+end
+
+test cine_shutter_symmetry_and_cuts
+  for i in 0..64
+    a = cine_shutter_ns 0 24 360 i 64 (-50000000) 50000000
+    b = cine_shutter_ns 0 24 360 (63-i) 64 (-50000000) 50000000
+    assert_eq (a+b) 0
+  end
+  assert_eq (cine_shutter_ns 0 24 180 1 2 0 6000000) 5208333
+  assert_eq (cine_shutter_ns 0 24 180 0 2 0 6000000) 0
+  assert_eq (cine_shutter_ns 0 24 180 1 2 0 5000000) 4999999
+  assert_eq (cine_shutter_ns 0 24 360 0 1 (-10) 10) 0
+  assert_eq (cine_shutter_ns 2 24 0 1 2 0 10) 2
+  assert_eq (cine_shutter_ns 2 24 360 1 65 0 10) 2
+  assert_eq (cine_shutter_ns 2 24 360 2 2 0 10) 2
+  assert_eq (cine_shutter_ns _CINE_MAX 1 360 1 2 0 _CINE_MAX) (_CINE_MAX-1)
+  assert_eq (cine_shutter_ns _CINE_MIN 1 360 0 2 _CINE_MIN 0) _CINE_MIN
+end
+
+test cine_curves_and_phase
+  assert ((cine_ramp 0 _CINE_MIN _CINE_MAX) == 0.5)
+  assert ((cine_ramp (_CINE_MAX-1) (_CINE_MAX-2) _CINE_MAX) == 0.5)
+  assert ((cine_ramp 8 9 9) == 0.0)
+  assert ((cine_ramp 9 9 9) == 1.0)
+  assert ((cine_ease 0.25) == 0.15625)
+  assert ((cine_ease 1.5) == 1.0)
+  assert ((cine_mix 4.0 8.0 0.25) == 5.0)
+  assert ((cine_bezier 0.0 4.0 4.0 0.0 0.5) == 3.0)
+  assert ((cine_sin 0.0) == 0.0)
+  assert ((cine_cos 0.0) == 1.0)
+  s = cine_sin (-1e20)
+  c = cine_cos 1e20
+  assert (s > 0.64525128526578 && s < 0.64525128526579)
+  assert (c > 0.76397040444172 && c < 0.76397040444173)
+end

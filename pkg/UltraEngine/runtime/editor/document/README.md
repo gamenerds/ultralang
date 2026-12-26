@@ -38,6 +38,22 @@ Call `document_begin d` before a drag or direct property change. Finish with `do
 
 Use `document_seek d frame` outside edits for frames 0–239 at 30 fps. `document_key d id` captures all numeric properties except kind and role. Subsequent edits update or insert the current key. Sampling interpolates across the loop seam, using short angular arcs and separate RGB channels. `document_unkey d id` resamples from remaining keys or leaves the last pose static.
 
+## Camera optics
+
+Use `document_optics_key d frame values` to attach a lens and lighting setup to an existing [camera key](../shot/). The command copies twelve signed 32-bit words and returns one on success. A missing camera key or an invalid row returns zero without changing the document. Pass a row of twelve zeros to remove the setup. Editing the camera pose keeps the setup, and deleting the camera key removes both. Both commands can share one undo step inside `document_begin` and `document_commit`.
+
+| Word | Value | Inclusive range |
+| --- | --- | --- |
+| 0, 1 | Target X and Z in world units | −4096 to 4096 |
+| 2 | Roll in 4096 units per turn | −32768 to 32768 |
+| 3 | Focal length in thousandths of a millimeter | 5000 to 300000 |
+| 4 | Exposure in thousandths of a stop | −8000 to 8000 |
+| 5, 6, 7 | Key light X, Y and Z | −4096 to 4096 |
+| 8, 9, 10 | Red, green and blue light intensity, 1000 per unit | 0 to 16000 |
+| 11 | Saturation, 1000 for original color | 0 to 3000 |
+
+Two adjacent setups follow the camera curve, including a hold at a hard cut. Target coordinates and roll retain twelve fractional bits through shutter sampling. When one setup is absent, the key at the exposure center selects the setup for the entire exposure.
+
 ## Playtest
 
 Create `g = play_create`, then call `play_start g d` and render `g.scene`. The copy starts at the authored frame. A valid level requires one player, a clear spawn and at least one goal. Call `play_step g dx dz` at 60 Hz. Map A/D or left/right to −1/+1 X and S/W or down/up to −1/+1 Z, using zero for released axes. Collect every pickup and touch a goal to set `g.won`. Call `play_reset g` to restart or `play_stop g` to return to the untouched authoring document.
@@ -53,5 +69,7 @@ Choose **Globe** in the Meshes shelf for a planet surface. **Sphere** stays a pl
 [Version 1](project.ultra) stores little-endian 32-bit words with a UESD header, sorted slot records, bounded names and sparse animation rows. A static object has one row with frame code zero. Animation rows use one-based frame codes. Each document reserves about 13 MiB up front for the maximum project and undo history. No allocation is required during editing or play.
 
 [Version 2](camera.ultra) appends a count and 1–240 sorted [camera keys](../shot/), each eight signed 32-bit words with a zero-based frame. A document without camera keys saves as version 1. Earlier readers require version 1.
+
+Version 3 appends one twelve-word optics row per camera key, in the same order, after the version 2 camera data. The camera count gives the number of rows. `d.optics_count` counts only enabled rows. Removing the last setup restores version 2 on the next save.
 
 The [executable tests](lib.ultra) cover full capacity, rejected files, undo rollover, animation at the loop seam and a complete Circuit playthrough.

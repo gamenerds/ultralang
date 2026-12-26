@@ -1,0 +1,54 @@
+use ./controls
+
+// Inspect the exact callback before packing the GPU buffer or opening a host.
+fn director_sample (s:FilmScript, f:Film, ns) effects(io,trap)
+  at = cine_frame_at ns STUDIO_FPS
+  cue = film_get f (film_find f FILM_VIDEO at)
+  if cue == 0; return 1; end
+  stage = film_binding s cue.value
+  if stage == 0 || stage.program == 0; println "No programmable scene at this time."; return 1; end
+  p = stage.program
+  frame = stage.first+cue.trim+at-cue.start
+  source = film_sample_ns frame 0 (ns-(cine_frame_ns at STUDIO_FPS))
+  pose = cine_frame p
+  if !(cine_sample p source pose); println "Invalid scene sample."; return 1; end
+  c = pose.lens
+  l = pose.light
+  println "{p.name}  timeline={ns}ns  frame={at}  source={source}ns"
+  println "camera  target=({c.x}, {c.y}, {c.z})  distance={c.distance}  yaw={c.yaw}  pitch={c.pitch}  roll={c.roll}"
+  println "lens  {c.focal_mm}mm  focus={c.focus}  aperture={c.aperture}  ev={c.exposure}  saturation={c.saturation}"
+  println "light  position=({l.x}, {l.y}, {l.z})  rgb=({l.red}, {l.green}, {l.blue})"
+  for i in 0..pose.parts.len
+    o = pose.parts[i]
+    name = p.names[i]
+    println "{i} {name}  position=({o.x}, {o.y}, {o.z})  yaw={o.yaw}  pitch={o.pitch}  roll={o.roll}  size={o.size}  minor={o.minor}  rgb={o.rgb}  metal={o.metal}  glow={o.glow}"
+  end
+  return 0
+
+fn director_scout (s:FilmScript, f:Film) effects(io,trap)
+  count = 0
+  for i in 0..f.count
+    cue = film_get f i
+    if cue.kind != FILM_VIDEO; continue; end
+    stage = film_binding s cue.value
+    if stage == 0 || stage.program == 0; continue; end
+    p = stage.program
+    first = stage.first+cue.trim
+    r = cine_scout p first cue.frames
+    if r == 0; println "Cannot evaluate {cue.value}."; return 1; end
+    count += 1
+    println "{cue.value}  start={cue.start}  frames={r.frames}  actors={r.actors}  cuts={r.cuts}"
+    println "centers at 1920x1080  outside={r.off_frame}  behind={r.behind}"
+    if r.margin_actor >= 0
+      name = p.names[r.margin_actor]
+      frame = cue.start+r.margin_frame-first
+      println "minimum margin={r.margin_px}px  frame={frame}  actor={r.margin_actor} {name}"
+    end
+    if r.motion_actor >= 0
+      name = p.names[r.motion_actor]
+      frame = cue.start+r.motion_frame-first
+      println "peak motion={r.motion_px}px/frame  frame={frame}  actor={r.motion_actor} {name}"
+    end
+  end
+  if !count; println "No programmable shots in this film."; return 1; end
+  return 0

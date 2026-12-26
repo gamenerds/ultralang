@@ -145,6 +145,25 @@ fn _camera_rows (s:Workspace, y) effects(io,trap)
     value = workspace_pose s i
     _property_value s (ACT_CAMERA+i) left y width title QUIET value (i < 2)
   end
+  p = workspace_optics s
+  if p != 0
+    // These values describe the actual projection of the current pick
+    // buffer. They stay read-only when taking over a keyed camera.
+    b = s.buf
+    bytes_clear b
+    mm = (p[19]+5)/10
+    bytes_push_i64 b (mm/100)
+    bytes_push_u8 b '.'
+    two_digits b (mm%100)
+    bytes_push b " mm   Roll "
+    bytes_push_i64 b ((p[18]*360+(OPTIC_TURN >> 1)) >> 24)
+    bytes_push b "°   X "
+    bytes_push_i64 b ((p[16]+2048) >> 12)
+    bytes_push b "  Z "
+    bytes_push_i64 b ((p[17]+2048) >> 12)
+    buffer_label s x (y+22) 10 2 QUIET b
+    y += 18
+  end
   return y+25
 
 // Interpolate from the stored keys without mutating the editor playhead.
@@ -322,7 +341,8 @@ fn studio_inspector (s:Workspace) effects(io,trap)
   y = _transform_rows s o y keyed
   y = _material_rows s o y keyed
   y = _role_rows s o y
-  y = _animation_rows s o y keyed (bottom-y-85)
+  extra = if (workspace_optics s) != 0 then 18 else 0 end
+  y = _animation_rows s o y keyed (bottom-y-85-extra)
   y = _camera_rows s y
   if bottom-y >= 192; y = _scene_counts s y; end
   if bottom-y >= 92

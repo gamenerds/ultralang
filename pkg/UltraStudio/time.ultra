@@ -1,0 +1,56 @@
+use UltraEngine/animation/time
+
+// Scale decimal digits directly. Accumulate toward MIN_I64 so both signed
+// endpoints are representable and reject overflow before each multiply.
+fn _time_digits (raw:str, places) -> Result<i64, str> effects(alloc)
+  negative = raw.len && raw[0] == '-'
+  last = if negative then 8 else 7 end
+  value = 0
+  point = 0
+  digits = 0
+  for i in negative..raw.len
+    c = raw[i]
+    if c == '.' && !point && i+1 < raw.len; point = 1; continue; end
+    if c < '0' || c > '9'; return Err("needs a decimal time."); end
+    if point
+      if !places; return Err("has precision finer than a nanosecond."); end
+      places -= 1
+    end
+    digit = c-'0'
+    if value < -922337203685477580 || (value == -922337203685477580 && digit > last)
+      return Err("overflows signed nanoseconds.")
+    end
+    value = value*10-digit
+    digits += 1
+  end
+  if !digits; return Err("needs a decimal time."); end
+  for i in 0..places
+    if value < -922337203685477580; return Err("overflows signed nanoseconds."); end
+    value *= 10
+  end
+  return Ok(if negative then value else -value end)
+
+fn studio_parse_time (raw:str) -> Result<i64, str> effects(alloc)
+  match raw
+    "{number}ns" => _time_digits number 0
+    "{number}ms" => _time_digits number 6
+    "{number}s" => _time_digits number 9
+    _ => Err("needs a time in ns, ms or s.")
+  end
+
+fn studio_seek_ns (raw:str, frames) effects(alloc)
+  match studio_parse_time raw
+    Ok(ns) =>
+      if ns < 0 || ns >= (cine_frame_ns frames 30); return -1; end
+      return ns
+    Err(reason) => return -1
+  end
+
+test studio_seek_preserves_subframes_and_rejects_endpoints
+  assert_eq (studio_seek_ns "0s" 1) 0
+  assert_eq (studio_seek_ns "33.333332ms" 1) 33333332
+  assert_eq (studio_seek_ns "33333333ns" 1) (-1)
+  assert_eq (studio_seek_ns "-1ns" 1) (-1)
+  assert_eq (studio_seek_ns "300" 1) (-1)
+  assert_eq (studio_seek_ns "2.123456789s" 150) 2123456789
+end

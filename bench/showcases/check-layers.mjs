@@ -9,7 +9,7 @@ const allowed = {
   core: [],
   runtime: ['core','animation','world','render','physics','assets','audio','effects','navigation'],
   audio: ['core'],
-  film: ['animation','runtime'],
+  film: ['animation','runtime','audio'],
   effects: ['core','world'],
   navigation: ['core'],
   world: ['core'],
@@ -46,6 +46,7 @@ function visit(file) {
   const [layer, group] = file.split('/')
   for (const [, spec] of source.matchAll(/^\s*use\s+([^\s]+)/gm)) {
     if (spec === 'std/gpu/metal' && metalHosts.includes(file)) continue
+    if (spec === 'std/float64' && ['film/cinema/model.ultra', 'animation/time/lib.ultra', 'audio/foley/lib.ultra'].includes(file)) continue
     const dest = resolve(file, spec)
     const target = dest.split('/')[0]
     if (file !== 'lib.ultra') {

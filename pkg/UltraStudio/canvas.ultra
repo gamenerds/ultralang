@@ -147,8 +147,12 @@ fn draw_camera (s:Workspace) effects(io,trap)
       v.grid = 0
     end
     lens = v.lens
+    manual = v.camera.manual
     if s.game.active
       v.lens = 0
+      v.camera.manual = ptr_cast(i32, 0)
+    elif manual != 0
+      v.camera.smooth = !doc.editing
     elif lens && (s.playing || s.follow_keys)
       v.camera.move = workspace_move s
       v.camera.smooth = !doc.editing
@@ -156,6 +160,7 @@ fn draw_camera (s:Workspace) effects(io,trap)
     end
     rendered = viewport_render v doc width height yaw pitch zoom
     v.lens = lens
+    v.camera.manual = manual
     v.camera.move = 0
     v.camera.smooth = 0
     if !rendered
@@ -196,13 +201,10 @@ fn draw_camera (s:Workspace) effects(io,trap)
     // The basis matches the viewport camera. Dragging orbits the axis marker too.
     ox = s.right-47
     oy = s.bottom-45
-    cy = game_cos (workspace_pose s 0)
-    sy = game_sin (workspace_pose s 0)
-    cp = game_cos (workspace_pose s 1)
-    sp = game_sin (workspace_pose s 1)
+    workspace_basis s
     for i in 0..3
-      dx = if i == 0 then cy elif i == 1 then 0 else -sy end
-      dy = if i == 0 then -(sy*sp >> 10) elif i == 1 then -cp else -(cy*sp >> 10) end
+      dx = s.basis[i] >> 10
+      dy = -(s.basis[i+3] >> 10)
       ink = if i == 0 then ROSE elif i == 1 then MINT else SKY end
       for j in 1..20
         slab s (ox+((dx*j) >> 10)) (oy+((dy*j) >> 10)) 2 2 ink
