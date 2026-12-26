@@ -7629,6 +7629,38 @@ fn __u_parse_atom_context (c:__UComp, end_pos, expression_head, inline_stop) eff
   c.expr_depth = c.expr_depth - 1
   return r
 
+// The end of the name that starts at s, or s when there is none.
+fn __u_name_end (p:ptr u8, s, n) effects(read)
+  if s < n && p[s] >= '0' && p[s] <= '9'; return s; end
+  while s < n && ((p[s] >= 'a' && p[s] <= 'z') || (p[s] >= 'A' && p[s] <= 'Z') || (p[s] >= '0' && p[s] <= '9') || p[s] == '_'); s += 1; end
+  return s
+
+// Reports a plain text that shows a variable in scope, like "{name}" or "{p.x[0]}": it needs `fmt`. `{{`, `${x}` and `\u{61}` are no holes. Returns 1 after reporting.
+fn __u_forgot_fmt (c:__UComp, p:ptr u8, n) effects(read,write,alloc)
+  i = 0
+  while i + 2 < n
+    i += 1
+    if p[i - 1] != '{'; continue; end
+    if p[i] == '{'; i += 1; continue; end
+    if i > 1 && (p[i - 2] == '$' || (i > 2 && p[i - 2] == 'u' && p[i - 3] == '\\')); continue; end
+    e = __u_name_end p i n
+    if e == i || (map_has c.loc_map (p + i) (e - i)) == 0; continue; end
+    while e < n && (p[e] == '[' || (p[e] == '.' && (__u_name_end p (e + 1) n) > e + 1))
+      if p[e] == '.'; e = __u_name_end p (e + 1) n; continue; end
+      while e < n && p[e] != ']'; e += 1; end
+      e += 1
+    end
+    z = if e + 2 < n && p[e] == ':' && (p[e + 1] == 's' || p[e + 1] == 'i' || p[e + 1] == 'f') then e + 2 else e end
+    if z >= n || p[z] != '}'; continue; end
+    em = bytes_new 128
+    bytes_push em "plain string literal contains '{"
+    bytes_push em (p + i) (e - i)
+    bytes_push em "}' for in-scope variable (use fmt \"...\" to interpolate, or fmt with '{{' and '}}' for the braces themselves)"
+    __u_err_bytes c em
+    return 1
+  end
+  return 0
+
 fn __u_parse_atom_body (c:__UComp, end_pos, expression_head, inline_stop) effects(read,write,alloc,trap)
   ek_in = c.expected_kind
   c.expected_kind = 0
@@ -7744,60 +7776,7 @@ fn __u_parse_atom_body (c:__UComp, end_pos, expression_head, inline_stop) effect
   if k == 8
     sid = __u_tok_val c pos
     c.tpos = pos + 1
-    if c.in_fmt_callee == 0 && c.loc_map != 0
-      sd_u:bytes = c.str_data
-      so_u:vec = c.str_off
-      slv_u:vec = c.str_len
-      tl_u = slv_u[sid]
-      if tl_u >= 3
-        tp_u = ptr_cast(u8, (bytes_as_ptr sd_u) + so_u[sid])
-        iu = 0
-        while iu < tl_u
-          cu = tp_u[iu]
-          if cu == '{'
-            if iu + 1 < tl_u && tp_u[iu + 1] == '{'
-              iu += 2; continue
-            end
-            if iu > 0 && tp_u[iu - 1] == '$'
-              iu += 1; continue
-            end
-            if iu >= 2 && tp_u[iu - 2] == '\\' && tp_u[iu - 1] == 'u'
-              iu += 1; continue
-            end
-            id_s = iu + 1
-            if id_s < tl_u
-              c0_u = tp_u[id_s]
-              if (c0_u >= 'a' && c0_u <= 'z') || (c0_u >= 'A' && c0_u <= 'Z') || c0_u == '_'
-                id_e = id_s + 1
-                while id_e < tl_u
-                  ci_u = tp_u[id_e]
-                  if (ci_u >= 'a' && ci_u <= 'z') || (ci_u >= 'A' && ci_u <= 'Z') || (ci_u >= '0' && ci_u <= '9') || ci_u == '_'
-                    id_e += 1
-                  else
-                    break
-                  end
-                end
-                cl_u = id_e
-                if cl_u + 2 < tl_u && tp_u[cl_u] == ':' && (tp_u[cl_u + 1] == 's' || tp_u[cl_u + 1] == 'i' || tp_u[cl_u + 1] == 'f')
-                  cl_u += 2
-                end
-                if cl_u < tl_u && tp_u[cl_u] == '}'
-                  if (map_has c.loc_map (tp_u + id_s) (id_e - id_s)) != 0
-                    em_u = bytes_new 128
-                    bytes_push em_u "plain string literal contains '{" 32
-                    bytes_push em_u (tp_u + id_s) (id_e - id_s)
-                    bytes_push em_u "}' for in-scope variable (use fmt \"...\" to interpolate, or '{{' for literal '{')" 80
-                    __u_err c (bytes_as_ptr em_u) em_u.len
-                    return 0
-                  end
-                end
-              end
-            end
-          end
-          iu += 1
-        end
-      end
-    end
+    if c.in_fmt_callee == 0 && c.loc_map != 0 && (__u_forgot_fmt c ((bytes_as_ptr c.str_data) + (vec_get c.str_off sid)) (vec_get c.str_len sid)) != 0; return 0; end
     dst = __u_alloc_tmp c
     __u_emit c 34 dst sid 0
     return __u_apply_postfix c dst 0 sid end_pos 1

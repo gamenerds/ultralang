@@ -103,6 +103,9 @@ test issue27_reject_f64_mixed_with_integers
   assert (y > 1)
 end
 
+const FORGOTTEN_HOLES = ["{p.x}", "{p.v[0]}", "{p.x:s}"]
+const NOT_HOLES = ["{{p.x}}", "${p.x}", "{p.}", "{p .x}", "{q.x}", "{p.v[0}", "{0}"]
+
 test issue30_uninterpolated_brace_diagnostic_and_safe_literals
   // Assignment with in-scope `{x}` must fail closed with clear message
   s1 = "fn f () -> i64 effects(pure)\n  x = 7\n  s = \"v {x}\"\n  return s.len\nend\n"
@@ -121,6 +124,19 @@ test issue30_uninterpolated_brace_diagnostic_and_safe_literals
   u3 = ultra_new
   assert_eq (ultra_compile u3 s3 s3.len) 0
   assert_eq (_f27_err_contains u3 "plain string literal contains '{p}' for in-scope variable") 1
+
+  // Fields and elements count too, but not a hole that no variable starts or that isn't one
+  for hole in FORGOTTEN_HOLES
+    src = fmt "struct P (x, v:Vec<i64>)\nfn f (p:P) -> str effects(read)\n  \"v {hole}\"\n"
+    u = ultra_new
+    assert_eq (ultra_compile u src.ptr src.len) 0
+    assert_eq (_f27_err_contains u "for in-scope variable") 1
+  end
+  for text in NOT_HOLES
+    src = fmt "struct P (x, v:Vec<i64>)\nfn f (p:P) -> str effects(read)\n  \"v {text}\"\n"
+    u = ultra_new
+    assert_eq (ultra_compile u src.ptr src.len) 1
+  end
 
   // `fmt "v {x}"` interpolates cleanly
   x = 7
