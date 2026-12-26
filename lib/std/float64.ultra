@@ -318,7 +318,35 @@ fn f64_log (x) -> i64 effects(pure)
 //   Permission to use, copy, modify, and distribute this software is freely granted,
 //   provided that this notice is preserved.
 
-// The bits of 2/pi in digits of 24, after two zeros.
+const _QUARTER_TURNS = 0.6366197723675814 // 2/pi
+// pi/2 = HIGH + LOW, to 107 bits. HIGH = HIGH_SPLIT + HIGH_REST, of at most 26 bits each.
+const _HALF_PI_HIGH = 1.5707963267948966
+const _HALF_PI_LOW = 6.123233995736766e-17
+const _HALF_PI_HIGH_SPLIT = 1.5707963407039642
+const _HALF_PI_HIGH_REST = -1.3909067675399456e-8
+// pi/2 in parts of 33 bits, so that k * part is exact for k < 2^20. A TAIL is all that follows its part.
+const _HALF_PI_1 = 1.5707963267341256
+const _HALF_PI_1_TAIL = 6.077100506506192e-11
+const _HALF_PI_2 = 6.077100506303966e-11
+const _HALF_PI_2_TAIL = 2.0222662487959506e-21
+const _HALF_PI_3 = 2.0222662487111665e-21
+const _HALF_PI_3_TAIL = 8.4784276603689e-32
+
+// Close to 1/6, but fitted together with the series in _f64_sin_series: do not round it.
+const _SIN_CUBE = 0.16666666666666632
+const _QUARTER_PI_BITS = 0x3FE921FB54442D18
+const _INFINITY_BITS = 0x7FF0000000000000
+const _NAN_BITS = 0x7FF8000000000000
+const _TWO_POW_20 = 1048576.0
+const _TWO_POW_MINUS_7 = 0.0078125
+const _TWO_POW_MINUS_48 = 3.552713678800501e-15
+const _TWO_POW_MINUS_49 = 1.7763568394002505e-15
+// Added to a small f64, 1.5 * 2^52 rounds it to an integer and leaves that in the low bits.
+const _ROUND = 6755399441055744.0
+// 2^27 + 1 splits an f64 into two of at most 26 bits (Veltkamp).
+const _SPLIT = 134217729.0
+
+// The bits of 2/pi in digits of 24, after two zeros, for _f64_sin_huge.
 const _TWO_OVER_PI = [
   0x000000, 0x000000, 0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62,
   0x95993C, 0x439041, 0xFE5163, 0xABDEBB, 0xC561B7, 0x246E3A, 0x424DD2, 0xE00649,
@@ -329,144 +357,148 @@ const _TWO_OVER_PI = [
   0x5FB11F, 0x8D5D08, 0x560330, 0x46FC7B
 ]
 
-// Core sin(r + y) on |r + y| <= pi/4, where y is the tail of r.
+// sin(r) = r + r^3 * (-1/6 + z * series), where z = r * r.
+fn _f64_sin_series (z:f64) -> f64 effects(pure)
+  low = 8.33333333332249e-3 + z * (-1.984126982985795e-4 + z * 2.7557313707070068e-6)
+  high = -2.5050760253406863e-8 + z * 1.58969099521155e-10
+  return low + z * z * z * high
+
+// cos(r) = 1 - z/2 + z * series, where z = r * r.
+fn _f64_cos_series (z:f64) -> f64 effects(pure)
+  low = 4.16666666666666e-2 + z * (-1.388888888887411e-3 + z * 2.480158728947673e-5)
+  high = -2.7557314351390663e-7 + z * (2.087572321298175e-9 - z * 1.1359647557788195e-11)
+  w = z * z
+  return z * low + w * w * high
+
+// sin(r + y) for |r + y| <= pi/4, where y is what r lost in rounding.
 fn _f64_sin_core (r:f64, y:f64) -> f64 effects(pure)
   z = r * r
-  p = 0.00833333333332248946124 + z * (-0.000198412698298579493134 + z * 0.00000275573137070700676789)
-  p = p + z * (z * z) * (-0.0000000250507602534068634195 + z * 0.000000000158969099521155010221)
-  v = z * r
-  return r - ((z * (0.5 * y - v * p) - y) + v * 0.166666666666666324348)
+  cube = z * r
+  return r - ((z * (0.5 * y - cube * (_f64_sin_series z)) - y) + cube * _SIN_CUBE)
 
-// Core cos(r + y) on |r + y| <= pi/4, where y is the tail of r.
+// cos(r + y) for |r + y| <= pi/4, where y is what r lost in rounding.
 fn _f64_cos_core (r:f64, y:f64) -> f64 effects(pure)
   z = r * r
-  w = z * z
-  p = z * (0.0416666666666666019037 + z * (-0.00138888888888741095749 + z * 0.0000248015872894767294178))
-  p = p + w * w * (-0.000000275573143513906633035 + z * (0.00000000208757232129817482790 - z * 0.0000000000113596475577881948265))
   half = 0.5 * z
-  a = 1.0 - half
-  return a + (((1.0 - a) - half) + (z * p - r * y))
+  top = 1.0 - half
+  lost = (1.0 - top) - half
+  return top + (lost + (z * (_f64_cos_series z) - r * y))
 
 // sin(q * pi/2 + r + y); only the low two bits of q count.
 fn _f64_sin_quadrant (q, r:f64, y:f64) -> f64 effects(pure)
   v = if (q & 1) == 0 then _f64_sin_core r y else _f64_cos_core r y end
   return f64_from_bits ((f64_bits v) ^ ((q & 2) << 62))
 
-// The product of the mantissa m and the digits of 2/pi that has the weight of digit k.
-fn _f64_pio2_digit (m, k) effects(pure)
+// sin((q + hi + lo) * pi/2), where lo is what hi lost in rounding.
+fn _f64_sin_quarters (q, hi:f64, lo:f64) -> f64 effects(pure)
+  // hi = a + b, of at most 26 bits each. Their products with SPLIT and REST are exact, which gives the rounding error of hi * HIGH.
+  product = hi * _HALF_PI_HIGH
+  shifted = hi * _SPLIT
+  a = shifted - (shifted - hi)
+  b = hi - a
+  error = ((a * _HALF_PI_HIGH_SPLIT - product) + a * _HALF_PI_HIGH_REST + b * _HALF_PI_HIGH_SPLIT) + b * _HALF_PI_HIGH_REST
+  tail = error + (hi * _HALF_PI_LOW + lo * _HALF_PI_HIGH)
+  r = product + tail
+  return _f64_sin_quadrant q r ((product - r) + tail)
+
+// Digit k of m * 2/pi, for the 53 bits of m, before carries.
+fn _f64_quarters_digit (m, k) effects(pure)
   return (m & 0xFFFFFF) * _TWO_OVER_PI[k] + ((m >> 24) & 0xFFFFFF) * _TWO_OVER_PI[k + 1] + (m >> 48) * _TWO_OVER_PI[k + 2]
 
-// sin(x + q * pi/2) for finite x >= 2^20: Payne-Hanek reduction with 192 bits of x * 2/pi.
+// Two digits of 24 bits as one of 48, without their carries.
+fn _f64_digit_pair (high, low) effects(pure)
+  return ((high & 0xFFFFFF) << 24) | (low & 0xFFFFFF)
+
+// sin(x + q * pi/2) for finite x >= 2^20, from 192 bits of x * 2/pi (Payne and Hanek).
 fn _f64_sin_huge (x:f64, q) -> f64 effects(pure)
   bits = f64_bits x
-  e = (bits >> 52) - 1075
+  exponent = (bits >> 52) - 1075
   m = (bits & 0xFFFFFFFFFFFFF) | 0x10000000000000
-  // Digits before k only add multiples of four quadrants.
-  k = (e + 46) / 24
-  c = (_f64_pio2_digit m (k + 7)) + ((_f64_pio2_digit m (k + 6)) & 0xFFFFFF) * 0x1000000
-  n3 = c & 0xFFFFFFFFFFFF
-  c = (c >> 48) + ((_f64_pio2_digit m (k + 6)) >> 24) + (_f64_pio2_digit m (k + 5))
-  low = c & 0xFFFFFF
-  c = (c >> 24) + (_f64_pio2_digit m (k + 4))
-  n2 = low + (c & 0xFFFFFF) * 0x1000000
-  c = (c >> 24) + (_f64_pio2_digit m (k + 3))
-  low = c & 0xFFFFFF
-  c = (c >> 24) + (_f64_pio2_digit m (k + 2))
-  n1 = low + (c & 0xFFFFFF) * 0x1000000
-  c = (c >> 24) + (_f64_pio2_digit m (k + 1))
-  low = c & 0xFFFFFF
-  c = (c >> 24) + (_f64_pio2_digit m k)
-  n0 = low + (c & 0xFFFFFF) * 0x1000000
-  // n0 has sh bits after the point; the two bits before it are the quadrant.
-  sh = 24 * k - e
-  q = q + (n0 >> sh)
-  n0 = n0 & ((1 << sh) - 1)
-  negative = n0 >> (sh - 1)
-  if negative != 0
+  // The digits before k only add full turns.
+  k = (exponent + 46) / 24
+  d7 = _f64_quarters_digit m (k + 7)
+  d6 = (_f64_quarters_digit m (k + 6)) + (d7 >> 24)
+  d5 = (_f64_quarters_digit m (k + 5)) + (d6 >> 24)
+  d4 = (_f64_quarters_digit m (k + 4)) + (d5 >> 24)
+  d3 = (_f64_quarters_digit m (k + 3)) + (d4 >> 24)
+  d2 = (_f64_quarters_digit m (k + 2)) + (d3 >> 24)
+  d1 = (_f64_quarters_digit m (k + 1)) + (d2 >> 24)
+  d0 = (_f64_quarters_digit m k) + (d1 >> 24)
+  n0 = _f64_digit_pair d0 d1
+  n1 = _f64_digit_pair d2 d3
+  n2 = _f64_digit_pair d4 d5
+  n3 = _f64_digit_pair d6 d7
+  // The point is inside n0: quarter turns before it, a fraction of one after it.
+  point = 24 * k - exponent
+  mask = (1 << point) - 1
+  q = q + (n0 >> point)
+  n0 = n0 & mask
+  // From half a quarter turn on, count back from the next one: flipping all bits gives 1 - fraction.
+  back = n0 >> (point - 1)
+  if back != 0
     q = q + 1
-    n0 = (1 << sh) - 1 - n0
+    n0 = n0 ^ mask
     n1 = n1 ^ 0xFFFFFFFFFFFF
     n2 = n2 ^ 0xFFFFFFFFFFFF
     n3 = n3 ^ 0xFFFFFFFFFFFF
   end
-  // The fraction as hi + lo.
-  unit = f64_from_bits ((1023 - sh) << 52)
-  step = 0.000000000000003552713678800501
-  t0 = (__f64_from_i64 n0) * unit
-  t1 = (__f64_from_i64 n1) * unit * step
-  t2 = (__f64_from_i64 n2) * unit * step * step
-  t3 = (__f64_from_i64 n3) * unit * step * step * step
-  hi = ((t3 + t2) + t1) + t0
-  lo = (((t0 - hi) + t1) + t2) + t3
-  // (hi + lo) * pi/2 as r + y, with the exact error of hi * pi/2.
-  split = 134217729.0 * hi
-  hh = split - (split - hi)
-  hl = hi - hh
-  prod = hi * 1.5707963267948966
-  err = ((hh * 1.5707963407039642 - prod) - hh * 0.000000013909067675399456 + hl * 1.5707963407039642) - hl * 0.000000013909067675399456
-  tail = err + (hi * 0.00000000000000006123233995736766 + lo * 1.5707963267948966)
-  r = prod + tail
-  y = (prod - r) + tail
-  if negative != 0
-    r = -r
-    y = -y
-  end
-  return _f64_sin_quadrant q r y
+  unit0 = f64_from_bits ((1023 - point) << 52)
+  unit1 = unit0 * _TWO_POW_MINUS_48
+  unit2 = unit1 * _TWO_POW_MINUS_48
+  unit3 = unit2 * _TWO_POW_MINUS_48
+  f0 = (__f64_from_i64 n0) * unit0
+  f1 = (__f64_from_i64 n1) * unit1
+  f2 = (__f64_from_i64 n2) * unit2
+  f3 = (__f64_from_i64 n3) * unit3
+  hi = ((f3 + f2) + f1) + f0
+  lo = (((f0 - hi) + f1) + f2) + f3
+  return if back != 0 then _f64_sin_quarters q (-hi) (-lo) else _f64_sin_quarters q hi lo end
 
 // sin(x + q * pi/2) for finite x >= pi/4.
 fn _f64_sin_shifted (x:f64, q) -> f64 effects(pure)
-  if x >= 1048576.0; return _f64_sin_huge x q; end
-  // Cody-Waite: subtract k * pi/2 in parts, and use more parts when the result is small.
-  // The sum with 1.5 * 2^52 rounds to an integer, whose low bits are those of the f64.
-  shifted = x * 0.6366197723675814 + 6755399441055744.0
-  kf = shifted - 6755399441055744.0
-  k = f64_bits shifted
-  r = x - kf * 1.57079632673412561417
-  w = kf * 0.0000000000607710050650619224932
-  hi = r - w
-  if (abs hi) < 0.0078125
-    t = r
-    w = kf * 0.0000000000607710050630396597660
-    r = t - w
-    w = kf * 0.00000000000000000000202226624879595063154 - ((t - r) - w)
-    hi = r - w
-    if (abs hi) < x * 0.0000000000000017763568394002505
-      t = r
-      w = kf * 0.00000000000000000000202226624871116645580
-      r = t - w
-      w = kf * 0.0000000000000000000000000000000847842766036889956997 - ((t - r) - w)
-      hi = r - w
+  if x >= _TWO_POW_20; return _f64_sin_huge x q; end
+  rounded = x * _QUARTER_TURNS + _ROUND
+  k = rounded - _ROUND
+  // Only the low two bits of q count, so the exponent bits do no harm.
+  q = q + (f64_bits rounded)
+  // Subtract k * pi/2. The smaller the rest, the more bits of pi/2 it takes (Cody and Waite).
+  part = x - k * _HALF_PI_1
+  tail = k * _HALF_PI_1_TAIL
+  r = part - tail
+  if (abs r) < _TWO_POW_MINUS_7
+    before = part
+    step = k * _HALF_PI_2
+    part = before - step
+    tail = k * _HALF_PI_2_TAIL - ((before - part) - step)
+    r = part - tail
+    if (abs r) < x * _TWO_POW_MINUS_49
+      before = part
+      step = k * _HALF_PI_3
+      part = before - step
+      tail = k * _HALF_PI_3_TAIL - ((before - part) - step)
+      r = part - tail
     end
   end
-  return _f64_sin_quadrant (q + k) hi ((r - hi) - w)
+  return _f64_sin_quadrant q r ((part - r) - tail)
 
 fn f64_sin (x) -> i64 effects(pure)
   size = x & 0x7FFFFFFFFFFFFFFF
-  if size >= 0x7FF0000000000000; return 0x7FF8000000000000; end
-  if size < 0x3FE921FB54442D18
+  if size < _QUARTER_PI_BITS
     // Below 2^-27 sin(x) rounds to x, which also keeps the sign of zero.
     if size < 0x3E40000000000000; return x; end
     r = f64_from_bits x
     z = r * r
-    p = 0.00833333333332248946124 + z * (-0.000198412698298579493134 + z * 0.00000275573137070700676789)
-    p = p + z * (z * z) * (-0.0000000250507602534068634195 + z * 0.000000000158969099521155010221)
-    return f64_bits (r + z * r * (z * p - 0.166666666666666324348))
+    return f64_bits (r + z * r * (z * (_f64_sin_series z) - _SIN_CUBE))
   end
-  return (f64_bits (_f64_sin_shifted (f64_from_bits size) 0)) ^ (x ^ size)
+  if size >= _INFINITY_BITS; return _NAN_BITS; end
+  sign = x ^ size
+  return (f64_bits (_f64_sin_shifted (f64_from_bits size) 0)) ^ sign
 
+// cos(x) = sin(x + pi/2)
 fn f64_cos (x) -> i64 effects(pure)
   size = x & 0x7FFFFFFFFFFFFFFF
-  if size >= 0x7FF0000000000000; return 0x7FF8000000000000; end
-  if size < 0x3FE921FB54442D18
-    r = f64_from_bits x
-    z = r * r
-    w = z * z
-    p = z * (0.0416666666666666019037 + z * (-0.00138888888888741095749 + z * 0.0000248015872894767294178))
-    p = p + w * w * (-0.000000275573143513906633035 + z * (0.00000000208757232129817482790 - z * 0.0000000000113596475577881948265))
-    half = 0.5 * z
-    a = 1.0 - half
-    return f64_bits (a + (((1.0 - a) - half) + z * p))
-  end
+  if size < _QUARTER_PI_BITS; return f64_bits (_f64_cos_core (f64_from_bits size) 0.0); end
+  if size >= _INFINITY_BITS; return _NAN_BITS; end
   return f64_bits (_f64_sin_shifted (f64_from_bits size) 1)
 
 // Keep source compatibility for callers of the earlier single-argument
