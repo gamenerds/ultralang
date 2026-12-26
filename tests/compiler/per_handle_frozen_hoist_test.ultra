@@ -224,3 +224,34 @@ test per_handle_frozen_hoist_ir_stats_and_verifier
   _ = ultra_opt_range_fn u fid_r effects st_r 1
   assert_eq st_r[4] 0
   assert_eq st_r[6] 0
+
+fn _ph_store_after_grow () -> i64 effects(alloc)
+  a = vec_new<i64>
+  for i in 0..4; vec_push a (i + 1); end
+  b = a
+  for i in 0..4
+    for k in 0..200; vec_push a 9; end
+    b[i] = 5
+    a = vec_new<i64>
+  end
+  return b[0] * 1000 + b[1] * 100 + b[2] * 10 + b[3]
+end
+
+fn _ph_next_becomes_current () -> i64 effects(alloc)
+  next = vec_new<i64>
+  vec_push next 1
+  cur = next
+  for i in 0..1
+    for k in 0..200; vec_push next k; end
+    cur[i] = 42
+    next = vec_new<i64>
+  end
+  return cur[0]
+end
+
+// `a` is replaced by a new vec in the loop, but in the first turn it is still the vec that `b`
+// names, so growing it moves the data of `b` (#134).
+test frozen_hoist_compares_a_vec_that_was_made_before_the_loop
+  assert_eq (_ph_store_after_grow) 5555
+  assert_eq (_ph_next_becomes_current) 42
+end

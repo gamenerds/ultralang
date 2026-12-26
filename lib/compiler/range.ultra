@@ -4988,7 +4988,15 @@ fn __ur_version_loops_fn (u:UltraEnv, fid, effects:vec, res:UltraRangeResult) ef
         rs_k = lp_res_s[rb + rk]
         if def_in_lp[rs_k] != 0
           if fresh_h_lp != 0 && fresh_h_lp[rs_k] != 0
-            lp_res_in_lp[rb + rk] = 1
+            // Made before the loop too: the first turn may still see a handle with a second name, so compare at the entry
+            made_before = 0
+            for j in 0..n_insns
+              jip = s_pc + (j << 2)
+              if (j < hdr_i || j > back_i) && cv[jip + 1] == rs_k && (__ur_op_defines_dst cv[jip]) != 0
+                made_before = 1; break
+              end
+            end
+            lp_res_in_lp[rb + rk] = 1 - made_before
           else
             body_ok = 0; break
           end
