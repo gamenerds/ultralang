@@ -140,3 +140,30 @@ test interproc_reclaim_custom_allocator_overflow_slab_safe
   assert_eq slp[0] 0x5A
   assert_eq slp[ctx.last_sz - 1] 0x5A
   assert_eq got (_ir_work_via_helpers 512 3)
+
+fn _ir_first_word (n) -> bytes effects(alloc)
+  v = vec_new<bytes>
+  b = bytes_new
+  bytes_push_i64 b n
+  vec_push v b
+  p = v.ptr
+  return p[0]
+end
+
+fn _ir_built_word (n) -> bytes effects(alloc)
+  v = vec_new<bytes>
+  for i in 0..n; vec_push v (_ir_make_buf 5 (65 + i)); end
+  p = v.ptr
+  return p[n - 1]
+end
+
+// A word read through `v.ptr` can be one of the objects in `v`: it must outlive the call (#136).
+test interproc_reclaim_keeps_objects_read_through_ptr
+  a = _ir_first_word 42
+  b = _ir_built_word 3
+  want = _ir_make_buf 5 67
+  other = vec_new<bytes>
+  for i in 0..50; vec_push other (_ir_make_buf 40 88); end
+  assert a == "42"
+  assert b == want
+end
