@@ -17365,6 +17365,14 @@ fn __u_src_has_float_lit (p, l) effects(read)
       if c0 >= '0' && c0 <= '9' && c1 >= '0' && c1 <= '9'
         return 1
       end
+    elif bp[i] == 'e' || bp[i] == 'E'
+      // `1e5`: a digit, `e`, an optional sign and a digit (`0x1e5` also matches, which only costs the helper)
+      c0 = bp[i - 1]
+      c1 = bp[i + 1]
+      if (c1 == '+' || c1 == '-') && i + 2 < l; c1 = bp[i + 2]; end
+      if c0 >= '0' && c0 <= '9' && c1 >= '0' && c1 <= '9'
+        return 1
+      end
     end
     i += 1
   end

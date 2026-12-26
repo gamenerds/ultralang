@@ -172,3 +172,12 @@ test f64_constant_arithmetic_is_rejected
   msg = "constant expressions are integer only"
   assert_ne (mem_find (ultra_err_ptr u) (ultra_err_len u) msg msg.len) -1
 end
+
+// A program whose only float literals had no point was compiled without the printing helper (#137).
+test float_literals_without_a_point_print
+  u = ultra_new
+  src = "fn f () -> bytes effects(alloc)\n  return fmt \"{1e5} {25E-1} {3e+2}\"\nend\n"
+  assert_eq (ultra_compile u src src.len) 1
+  text:bytes = ultra_call0 u "f" 1
+  assert text == "100000 2.5 300"
+end
