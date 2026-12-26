@@ -1,0 +1,391 @@
+// A repeat covers [first, end_frame). Triggers are single-frame repeats.
+// Keep declaration order so two channels can deliberately share a tick.
+const EVENTS_LIMIT = 65536
+
+struct EventCue
+  first: i64
+  end_frame: i64
+  channel: i64
+  payload: i64
+end
+
+struct EventTrack
+  duration: i64
+  capacity: i64
+  count: i64
+  cues: Vec<EventCue>
+end
+
+struct EventHit
+  frame: i64
+  channel: i64
+  payload: i64
+end
+
+struct EventPlayer
+  track: EventTrack
+  frame: i64
+  wraps: i64
+  count: i64
+  capacity: i64
+  hits: Vec<EventHit>
+  pending: Vec<EventHit>
+  scratch: Vec<EventHit>
+end
+
+fn events_create (duration, capacity) -> EventTrack effects(alloc)
+  if duration <= 0 || capacity <= 0 || capacity > EVENTS_LIMIT; return 0; end
+  t = alloc EventTrack
+  t.duration = duration
+  t.capacity = capacity
+  t.cues = vec_new<EventCue> capacity
+  for i in 0..capacity
+    cue = alloc EventCue
+    vec_push t.cues cue
+  end
+  return t
+
+fn event_repeat (t:EventTrack, first, length, channel, payload) effects(write)
+  if t == 0 || t.count >= t.capacity || channel < 0; return 0; end
+  if first < 0 || length <= 0 || length > t.duration-first; return 0; end
+  cue = t.cues[t.count]
+  cue.first = first
+  cue.end_frame = first+length
+  cue.channel = channel
+  cue.payload = payload
+  t.count += 1
+  return 1
+
+fn event_trigger (t:EventTrack, frame, channel, payload) effects(write)
+  return event_repeat t frame 1 channel payload
+
+// Stage a whole advance before publishing it. A rejected step leaves the
+// previously returned hits intact, even when it failed in a later loop.
+fn events_player (t:EventTrack, capacity) -> EventPlayer effects(alloc)
+  if t == 0 || capacity <= 0 || capacity > EVENTS_LIMIT; return 0; end
+  p = alloc EventPlayer
+  p.track = t
+  p.capacity = capacity
+  p.hits = vec_new<EventHit> capacity
+  p.pending = vec_new<EventHit> capacity
+  p.scratch = vec_new<EventHit> capacity
+  for i in 0..capacity
+    hit = alloc EventHit
+    queued = alloc EventHit
+    vec_push p.hits hit
+    vec_push p.pending queued
+    vec_push p.scratch queued
+  end
+  return p
+
+fn event_get (p:EventPlayer, index) -> EventHit effects(read)
+  if p == 0 || index < 0 || index >= p.count; return 0; end
+  return p.hits[index]
+
+// Stable bottom-up merge. Only references move. Equal frames preserve
+// declaration order during reverse playback as well as forward playback.
+fn _events_order (p:EventPlayer, begin, limit, reverse) effects(write)
+  width = 1
+  while width < limit-begin
+    lo = begin
+    while lo < limit
+      mid = min limit (lo+width)
+      hi = min limit (mid+width)
+      i = lo
+      j = mid
+      for k in lo..hi
+        right = i == mid
+        if !right && j < hi
+          a = p.pending[i]
+          b = p.pending[j]
+          right = if reverse then a.frame < b.frame else a.frame > b.frame end
+        end
+        if right
+          p.scratch[k] = p.pending[j]
+          j += 1
+        else
+          p.scratch[k] = p.pending[i]
+          i += 1
+        end
+      end
+      lo = hi
+    end
+    for k in begin..limit
+      p.pending[k] = p.scratch[k]
+    end
+    width *= 2
+  end
+end
+
+// Intersect each cue with one non-wrapping span. Work depends on the
+// number of cues and hits, even if two triggers are billions of ticks apart.
+fn _events_span (p:EventPlayer, begin, lo, hi, reverse) effects(write)
+  if lo >= hi; return begin; end
+  t = p.track
+  n = begin
+  for i in 0..t.count
+    cue = t.cues[i]
+    start = max lo cue.first
+    stop = min hi cue.end_frame
+    if start >= stop; continue; end
+    if stop-start > p.capacity-n; return -1; end
+    for tick in start..stop
+      hit = p.pending[n]
+      hit.frame = tick
+      hit.channel = cue.channel
+      hit.payload = cue.payload
+      n += 1
+    end
+  end
+  if lo+1 < hi && n > begin+1; _events_order p begin n reverse; end
+  return n
+
+fn _events_commit (p:EventPlayer, frame, wraps, count) effects(write)
+  if count < 0; return 0; end
+  previous = p.hits
+  p.hits = p.pending
+  p.pending = previous
+  p.frame = frame
+  p.wraps = wraps
+  p.count = count
+  return 1
+
+fn _events_frame (p:EventPlayer, position) effects(read,trap)
+  frame = position % p.track.duration
+  if frame < 0; frame += p.track.duration; end
+  return frame
+
+fn events_seek (p:EventPlayer, position) effects(write,trap)
+  if p == 0; return 0; end
+  return _events_commit p (_events_frame p position) 0 0
+
+fn events_sample (p:EventPlayer, position) effects(write,trap)
+  if p == 0; return 0; end
+  frame = _events_frame p position
+  count = _events_span p 0 frame (frame+1) 0
+  return _events_commit p frame 0 count
+
+fn events_step (p:EventPlayer, delta) effects(write,trap)
+  if p == 0; return 0; end
+  // Divide before adding to the cursor. Neither frame+delta nor abs(delta)
+  // is representable for every signed displacement.
+  duration = p.track.duration
+  wraps = delta/duration
+  rem = delta%duration
+  frame = p.frame
+  if rem > 0 && frame >= duration-rem
+    frame -= duration-rem
+    wraps += 1
+  else
+    frame += rem
+    if frame < 0
+      frame += duration
+      wraps -= 1
+    end
+  end
+  if !delta || !p.track.count; return _events_commit p frame wraps 0; end
+
+  // Each complete cycle must produce at least one hit. Leave room for
+  // partial spans at both ends. This also excludes abs(INT64_MIN).
+  if wraps > p.capacity+1 || wraps < (-p.capacity-1); return 0; end
+  reverse = delta < 0
+  last = abs wraps
+  n = 0
+  for lap in 0..(last+1)
+    lo = 0
+    hi = duration
+    if reverse
+      if !lap; hi = p.frame; end
+      if lap == last; lo = frame; end
+    else
+      if !lap; lo = p.frame+1; end
+      if lap == last; hi = frame+1; end
+    end
+    n = _events_span p n lo hi reverse
+    if n < 0; return 0; end
+  end
+  return _events_commit p frame wraps n
+
+test events_validate_cues_before_writing
+  assert_eq (events_create 0 1) 0
+  assert_eq (events_create 8 0) 0
+  assert_eq (events_create 8 (EVENTS_LIMIT+1)) 0
+  t = events_create 8 2
+  assert_eq (events_player t 0) 0
+  assert_eq (events_player t (EVENTS_LIMIT+1)) 0
+  assert !(event_trigger t 8 1 0)
+  assert !(event_trigger t (-1) 1 0)
+  assert !(event_trigger t 2 (-1) 0)
+  assert !(event_repeat t 1 0 1 0)
+  assert !(event_repeat t 4 5 1 0)
+  assert !(event_repeat t 1 9223372036854775807 1 0)
+  assert_eq t.count 0
+  assert event_repeat t 5 3 0 (-7)
+  assert event_trigger t 6 3 42
+  assert !(event_trigger t 7 2 0)
+  assert_eq t.count 2
+end
+
+test events_sample_seeks_and_independent_players
+  t = events_create 10 3
+  event_trigger t 0 4 10
+  event_repeat t 0 3 1 (-12)
+  event_trigger t 9 5 22
+  a = events_player t 2
+  b = events_player t 2
+  assert_eq (event_get a 0) 0
+  assert events_sample a 10
+  assert_eq a.count 2
+  assert_eq (event_get a (-1)) 0
+  assert_eq (event_get a 2) 0
+  first = event_get a 0
+  second = event_get a 1
+  assert_eq first.channel 4
+  assert_eq first.frame 0
+  assert_eq second.payload (-12)
+  assert events_step b (-1)
+  assert_eq b.wraps (-1)
+  assert_eq b.count 1
+  assert_eq b.frame 9
+  assert_eq a.frame 0
+  assert_eq first.payload 10
+  assert events_seek b (-1)
+  assert_eq b.count 0
+  assert_eq b.wraps 0
+  assert_eq b.frame 9
+  assert events_step b 1
+  assert_eq b.wraps 1
+  assert_eq b.count 2
+  assert events_step b 0
+  assert_eq b.count 0
+  assert_eq b.wraps 0
+  assert events_sample a (-1)
+  assert_eq a.frame 9
+  assert_eq a.count 1
+end
+
+test events_step_matches_individual_samples
+  // Unsorted triggers, overlapping repeats and ties in both directions.
+  t = events_create 7 5
+  event_trigger t 6 3 1005
+  event_repeat t 2 4 5 1003
+  event_trigger t 0 3 1001
+  event_trigger t 3 2 1002
+  event_repeat t 3 2 1 1004
+  p = events_player t 48
+  reference = events_player t 3
+  for origin in 0..7
+    for trial in 0..45
+      delta = trial-22
+      events_seek p origin
+      assert events_step p delta
+      sign = if delta < 0 then -1 else 1 end
+      n = 0
+      frame = origin
+      wraps = 0
+      for i in 0..(abs delta)
+        frame += sign
+        if frame < 0; frame = 6; wraps -= 1; end
+        if frame > 6; frame = 0; wraps += 1; end
+        assert events_sample reference frame
+        for j in 0..reference.count
+          want = event_get reference j
+          got = event_get p n
+          assert_ne got 0
+          assert_eq got.frame frame
+          assert_eq got.channel want.channel
+          assert_eq got.payload want.payload
+          n += 1
+        end
+      end
+      assert_eq p.frame frame
+      assert_eq p.wraps wraps
+      assert_eq p.count n
+    end
+  end
+end
+
+test events_overflow_keeps_last_result
+  t = events_create 5 4
+  event_trigger t 3 9 700
+  event_trigger t 0 2 550
+  event_trigger t 0 4 430
+  event_trigger t 0 6 340
+  p = events_player t 2
+  assert events_step p (-2)
+  assert_eq p.wraps (-1)
+  assert_eq p.count 1
+  assert !(events_sample p 0)
+  assert !(events_step p 5)
+  assert !(events_step p (-8))
+  assert_eq p.frame 3
+  assert_eq p.wraps (-1)
+  assert_eq p.count 1
+  old = event_get p 0
+  assert_eq old.payload 700
+  assert events_step p 1
+  assert_eq p.frame 4
+  assert_eq p.count 0
+end
+
+test events_append_and_rollback_after_wrap
+  t = events_create 8 3
+  assert event_trigger t 2 1 10
+  p = events_player t 2
+  assert events_sample p 2
+  assert_eq p.count 1
+  assert event_trigger t 1 2 20
+  assert event_trigger t 5 3 30
+  // The first span fits. The second crosses two more triggers.
+  assert !(events_step p 8)
+  assert_eq p.frame 2
+  assert_eq p.wraps 0
+  assert_eq p.count 1
+  old = event_get p 0
+  assert_eq old.payload 10
+  assert events_step p 7
+  assert_eq p.count 2
+  first = event_get p 0
+  last = event_get p 1
+  assert_eq first.frame 5
+  assert_eq last.frame 1
+  assert_eq last.payload 20
+end
+
+test events_extreme_signed_displacement
+  high = 9223372036854775807
+  low = (-high)-1
+  unit = events_create 1 1
+  p = events_player unit 1
+  assert events_step p low
+  assert_eq p.wraps low
+  assert_eq p.frame 0
+  assert event_trigger unit 0 1 0
+  assert !(events_step p low)
+  assert !(events_step p high)
+  assert events_step p (-1)
+  assert_eq p.count 1
+  assert_eq p.wraps (-1)
+
+  sparse = events_create high 2
+  assert event_trigger sparse (high-1) 2 10
+  assert event_trigger sparse 0 3 20
+  q = events_player sparse 3
+  assert events_seek q (high-1)
+  assert events_step q high
+  assert_eq q.frame (high-1)
+  assert_eq q.wraps 1
+  assert_eq q.count 2
+  assert events_seek q 0
+  assert events_step q low
+  assert_eq q.frame (high-1)
+  assert_eq q.wraps (-2)
+  assert_eq q.count 3
+  last = event_get q 2
+  assert_eq last.frame (high-1)
+  assert_eq last.payload 10
+
+  dense = events_create high 1
+  event_repeat dense 0 high 1 20
+  assert !(events_step (events_player dense 1) high)
+end

@@ -1,0 +1,147 @@
+use ./record
+
+fn _switch_test () -> SceneProgram effects(alloc,trap)
+  scene = document_create
+  document_add scene STUDIO_BOX
+  id = document_add scene STUDIO_TORUS
+  animated = document_object scene id
+  animated.x = -50
+  doc_key animated 0
+  animated.x = 50
+  doc_key animated 10
+  p = scene_program scene 16 5
+  b = behavior_create 3 0 4
+  behavior_on b 0 30 1
+  behavior_when b 1 40 5 70 2
+  behavior_after b 2 4 0
+  behavior_after b 1 6 0
+  actor = program_role p b
+  program_key p actor 2 0 CHANNEL_Y 0 100 TRACK_LINEAR
+  program_key p actor 2 0 CHANNEL_Y 3 400 TRACK_HOLD
+  program_key p actor 2 0 CHANNEL_GREEN 0 135 TRACK_HOLD
+  program_key p actor 2 1 CHANNEL_GLOW 0 212 TRACK_HOLD
+  program_trigger p 0 30 1
+  program_trigger p 8 30 1
+  return p
+
+test program_replay_input_and_timeouts
+  p = _switch_test
+  t = program_play p 2
+  other = program_play p 1
+  assert_eq t.actors[0].state 1
+  assert take_seek t 2
+  assert take_input t 40 88
+  assert_eq t.actors[0].state 1
+  assert take_input t 40 61
+  assert_eq t.actors[0].state 2
+  assert_eq t.actors[0].payload 61
+  assert !(take_input t 40 5)
+  assert_eq t.inputs.track.count 2
+  assert take_seek t 5
+  box = document_object t.doc 0
+  ring = document_object t.doc 1
+  assert_eq box.y 400
+  assert_eq box.rgb 0xda8762
+  assert_eq ring.glow 212
+  assert_eq ring.x 0
+  assert take_seek t 6
+  assert_eq box.y 100
+  assert_eq box.rgb 0xdaa562
+  assert_eq ring.glow 0
+  assert_eq ring.x 10
+  assert take_seek t 3
+  assert_eq box.y 200
+  assert_eq t.actors[0].elapsed 1
+  assert take_seek t 3
+  assert_eq box.y 200
+  assert take_seek other 5
+  assert_eq other.actors[0].state 1
+  assert take_reset t
+  assert take_seek t 5
+  assert_eq t.actors[0].state 1
+  assert_eq box.y 100
+end
+
+test program_bake_is_detached_and_seekable
+  t = program_play (_switch_test) 3
+  // Author the second input first. Frame zero must include initial cues.
+  assert take_seek t 8
+  assert take_input t 40 7
+  assert take_seek t 0
+  assert take_input t 40 12
+  assert take_seek t 9
+  d = take_bake t
+  assert_ne d 0
+  assert_eq t.frame 9
+  assert_eq t.actors[0].payload 7
+  assert_eq (document_object d 0).keys 16
+  for i in 0..16
+    f = (i*7)%16
+    assert document_seek d f
+    assert take_seek t f
+    for slot in 0..2
+      src = document_object t.doc slot
+      dst = document_object d slot
+      assert_eq dst.y src.y
+      assert_eq dst.glow src.glow
+      assert_eq dst.rgb src.rgb
+      assert_eq dst.x src.x
+    end
+  end
+  assert take_reset t
+  assert document_seek d 11
+  assert_eq (document_object d 0).y 400
+  assert document_undo d
+  assert_eq (document_object d 0).keys 0
+  assert document_redo d
+  assert_eq (document_object d 0).keys 16
+end
+
+test program_guards_bindings_and_sample_order
+  p = _switch_test
+  again = program_role p p.roles[0]
+  assert_eq again 1
+  assert !(program_key p again 1 0 CHANNEL_Y 0 5 TRACK_HOLD)
+  assert !(program_key p 0 2 0 CHANNEL_Y 2 125 TRACK_LINEAR)
+  assert !(program_key p 0 2 0 CHANNEL_GLOW 0 256 TRACK_HOLD)
+  assert !(program_key p 0 2 0 CHANNEL_MINOR 0 0 TRACK_HOLD)
+  assert !(program_key p 0 2 4 CHANNEL_Y 0 7 TRACK_HOLD)
+  assert !(program_key p 0 3 0 CHANNEL_Y 0 7 TRACK_HOLD)
+  assert program_repeat p 2 2 40 20
+  t = program_play p 2
+  assert !(program_trigger p 2 40 12)
+  assert !(program_key p 0 1 0 CHANNEL_PITCH 0 5 TRACK_HOLD)
+  assert take_seek t 3
+  assert_eq t.actors[again].state 2
+  assert_eq t.actors[again].elapsed 1
+  assert !(take_seek t 16)
+  assert !(take_seek t (-1))
+  assert_eq t.frame 3
+  assert take_seek t 6
+  assert_eq t.actors[again].state 0
+end
+
+test program_rejects_stale_bindings_before_mutation
+  t = program_play (_switch_test) 3
+  assert take_input t 40 32
+  assert take_seek t 2
+  assert_eq (document_object t.doc 0).y 300
+  assert document_begin t.doc
+  assert !(take_seek t 5)
+  assert !(take_input t 40 65)
+  assert !(take_reset t)
+  assert_eq (take_bake t) 0
+  assert_eq t.frame 2
+  assert_eq t.actors[0].elapsed 2
+  assert_eq t.inputs.track.count 1
+  assert document_cancel t.doc
+  assert take_reset t
+  assert_eq (document_object t.doc 0).y 100
+  assert document_delete t.doc 0
+  assert !(take_seek t 5)
+  assert !(take_input t 40 12)
+  assert !(take_reset t)
+  assert_eq (take_bake t) 0
+  assert document_undo t.doc
+  assert take_seek t 5
+end

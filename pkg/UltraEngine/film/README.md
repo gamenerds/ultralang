@@ -1,5 +1,7 @@
 # Write a film in Ultra
 
+[UltraRelay](../../../examples/ultrarelay/) records live input into an editable scene with `film_take`. [Compose sequences](compose/) with `film_sequence` to reuse the shot, sound and overlay timing inside another edit.
+
 Start with [Iris](../../../examples/ultrafilm/main.ultra) for a moving 3D sculpture or [the six-shot reel](../../../bench/showcases/native/reel.ultra) for an edit of recorded gameplay. This example needs no source media.
 
 ```ultra

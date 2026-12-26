@@ -1,0 +1,101 @@
+use UltraEngine/animation/events
+use UltraEngine/animation/tracks/scalar
+use UltraEngine/runtime/behavior
+use UltraEngine/runtime/editor/document
+
+// A program owns its source snapshot. Several takes can share its authored
+// rules and curves, but each has its own clock, input history and live pose.
+const CHANNEL_X = 1
+const CHANNEL_Y = 2
+const CHANNEL_Z = 3
+const CHANNEL_YAW = 4
+const CHANNEL_PITCH = 5
+const CHANNEL_ROLL = 6
+const CHANNEL_SIZE = 7
+const CHANNEL_MINOR = 8
+const CHANNEL_RED = 9
+const CHANNEL_GREEN = 10
+const CHANNEL_BLUE = 11
+const CHANNEL_METAL = 12
+const CHANNEL_GLOW = 13
+
+struct StateCurve
+  actor: i64
+  state: i64
+  slot: i64
+  channel: i64
+  keys: Track
+end
+
+struct SceneProgram
+  source: bytes
+  frames: i64
+  slots: i64
+  bound: i64
+  sealed: i64
+  cues: EventTrack
+  roles: Vec<Behavior>
+  curves: Vec<StateCurve>
+end
+
+fn scene_program (d:StudioDocument, frames, capacity) -> SceneProgram effects(alloc)
+  if frames < 1 || frames > STUDIO_FRAMES || capacity < 1 || capacity > 4096; return 0; end
+  n = document_save d
+  if n <= 0; return 0; end
+  p = alloc SceneProgram
+  p.source = bytes_new n
+  bytes_push p.source d.data n
+  p.frames = frames
+  p.cues = events_create frames capacity
+  p.roles = vec_new<Behavior>
+  p.curves = vec_new<StateCurve>
+  for i in 0..STUDIO_SLOTS
+    if (document_object d i) != 0; p.slots |= 1 << i; end
+  end
+  return p
+
+fn program_role (p:SceneProgram, b:Behavior) effects(alloc)
+  if p == 0 || p.sealed || b == 0 || p.roles.len >= STUDIO_SLOTS; return -1; end
+  id = p.roles.len
+  vec_push p.roles b
+  return id
+
+fn program_repeat (p:SceneProgram, first, length, channel, payload) effects(write)
+  if p == 0 || p.sealed || channel < 0 || channel > 2147483647; return 0; end
+  return event_repeat p.cues first length channel payload
+
+fn program_trigger (p:SceneProgram, frame, channel, payload) effects(write)
+  return program_repeat p frame 1 channel payload
+
+fn _channel_valid (channel, value) effects(pure)
+  if channel < CHANNEL_X || channel > CHANNEL_GLOW; return 0; end
+  if channel <= CHANNEL_Z; return value >= -4096 && value <= 4096; end
+  if channel <= CHANNEL_ROLL; return value >= -32768 && value <= 32767; end
+  if channel <= CHANNEL_MINOR; return value >= 1 && value <= 1024; end
+  return value >= 0 && value <= 255
+
+// A role can drive any number of parts. A property has exactly one writer
+// across all states. A state with no curve falls back to the original pose.
+fn program_key (p:SceneProgram, actor, state, slot, channel, frame, value, curve) effects(alloc)
+  if p == 0 || p.sealed || actor < 0 || actor >= p.roles.len; return 0; end
+  if state < 0 || state >= p.roles[actor].nodes.len; return 0; end
+  if slot < 0 || slot >= STUDIO_SLOTS || !(p.slots & (1 << slot)); return 0; end
+  if frame < 0 || frame >= p.frames || !(_channel_valid channel value); return 0; end
+  if curve < TRACK_HOLD || curve > TRACK_EASE; return 0; end
+  for i in 0..p.curves.len
+    c = p.curves[i]
+    if c.slot != slot || c.channel != channel; continue; end
+    if c.actor != actor; return 0; end
+    if c.state == state; return track_key c.keys frame value curve; end
+  end
+  if p.curves.len >= 4096; return 0; end
+  line = alloc StateCurve
+  line.actor = actor
+  line.state = state
+  line.slot = slot
+  line.channel = channel
+  line.keys = track_create p.frames
+  if !(track_key line.keys frame value curve); return 0; end
+  vec_push p.curves line
+  p.bound |= 1 << slot
+  return 1

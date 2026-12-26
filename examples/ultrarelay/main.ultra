@@ -1,0 +1,126 @@
+use ./scene
+use UltraStudio/director
+use UltraStudio/director/play
+
+// The same performance is a live game, an independently reusable shot,
+// and editable Studio keys. No game code runs while reopening the cut.
+fn relay_cut (s:FilmScript, t:SceneTake) effects(alloc,trap)
+  if !(take_seek t (RELAY_FRAMES-1)); return 0; end
+  shot = film_script "Chamber"
+  if !(film_take shot "Relay.uestudio" t 0 RELAY_FRAMES); return 0; end
+  if !(film_fade shot 9 12); return 0; end
+  if !(film_sequence s shot 1); return 0; end
+  card = film_script "Transmission"
+  if !(film_clip card "#black" 0 48); return 0; end
+  if t.actors[0].state == RELAY_LIT
+    if !(film_title card "R E L A Y" 0 48 0 451 117 FILM_PARTICLES 0xffc384); return 0; end
+  else
+    if !(film_title card "SIGNAL LOST" 0 48 0 464 86 FILM_TERMINAL 0xff7446); return 0; end
+  end
+  if !(film_fade card 2 8); return 0; end
+  return film_sequence s card 1
+
+fn _load_performance (t:SceneTake, path:str) effects(io,trap)
+  size = path_stat path path.len
+  if size < 20 || size > 65556; return 0; end
+  b = studio_read path
+  if b == 0; return 0; end
+  ok = take_read t b
+  bytes_free b
+  return ok
+
+fn _save_performance (t:SceneTake, path:str) effects(io,trap)
+  b = take_write t
+  if b == 0; return 0; end
+  ok = (file_write_new path path.len (bytes_as_ptr b) b.len 420) == 0
+  bytes_free b
+  return ok
+
+fn main () effects(io,state,trap)
+  s = film_script "UltraRelay"
+  director_data = director s
+  window = director_int director_data "window" 21 8 28
+  live = director_int director_data "play" (!arg_count) 0 1
+  record = director_int director_data "record" 0 0 1
+  replay = director_int director_data "replay" 0 0 1
+  pulses = director_int director_data "pulses" 3 0 3
+  delay = director_int director_data "delay" 10 0 35
+  if s.error.len; println s.error; return 1; end
+  if replay && (record || live); println "Replay needs an existing take. Omit play and record."; return 2; end
+  path = if arg_count then film_relative (arg 0) "Relay.utake" else "" end
+  if record && !(cut_fresh path); println "Use a fresh folder for Relay.utake."; return 2; end
+  t = program_play (relay_program window) 128
+  if t == 0; println "Could not build the relay."; return 1; end
+  if live
+    println "Click or press Space when the blue core expands. Charge all three rings."
+    if !(director_play t RELAY_PULSE 0); return 1; end
+  elif replay
+    if !(_load_performance t path); println "Could not read Relay.utake."; return 1; end
+  else
+    if !(relay_replay t pulses delay); return 1; end
+  end
+  if t.actors[0].state == RELAY_LIT; println "Relay online"; else; println "Signal lost"; end
+  if !arg_count; return 0; end
+  if !(relay_cut s t); println "Could not assemble the performance."; return 1; end
+  status = director_run director_data
+  if !status && record && !(_save_performance t path)
+    println "Could not save Relay.utake."
+    return 1
+  end
+  return status
+
+test relay_game_and_saved_take
+  t = program_play (relay_program 18) 16
+  assert_ne t 0
+  assert relay_replay t 3 17
+  assert_eq t.actors[0].state RELAY_LIT
+  s = film_script "Power"
+  assert relay_cut s t
+  f = film_resolve s
+  assert_ne f 0
+  assert_eq f.frames 240
+  assert_eq s.stages.len 1
+  stage = film_stage s "Relay.uestudio"
+  assert_ne stage 0
+  d = document_create
+  mem_copy d.data (bytes_as_ptr stage) stage.len
+  assert document_load d stage.len
+  for i in 0..RELAY_FRAMES
+    frame = (i*17)%RELAY_FRAMES
+    assert document_seek d frame
+    assert take_seek t frame
+    for slot in 0..d.count
+      a = document_object d slot
+      b = document_object t.doc slot
+      doc_capture a a.sample 0
+      doc_capture b b.sample 0
+      assert mem_eq (a.sample+4) (b.sample+4) ((STUDIO_ROW-1)*4)
+    end
+  end
+  assert take_seek t 77
+  assert_eq (document_object t.doc 1).size 74
+  assert take_seek t 78
+  assert_eq (document_object t.doc 1).size 74
+  assert relay_replay t 0 0
+  assert_eq t.actors[0].state RELAY_MISSED
+  assert relay_replay t 3 18
+  assert_eq t.actors[0].state RELAY_MISSED
+  assert relay_replay t 2 9
+  assert_eq t.actors[0].state RELAY_MISSED
+  assert document_seek d 185
+  assert_eq (document_object d 0).size 47
+end
+
+test relay_trims_stay_inside_the_take
+  t = program_play (relay_program 21) 16
+  assert relay_replay t 3 10
+  cut = film_script "Timing"
+  assert_eq (film_take cut "Past.uestudio" t 190 3) 0
+  assert_eq cut.stages.len 0
+  assert_eq cut.cursor 0
+  assert_ne cut.error.len 0
+  cut = film_script "Last lock"
+  assert film_take cut "End.uestudio" t 126 66
+  assert_eq cut.cursor 66
+  assert_eq t.frame 191
+end

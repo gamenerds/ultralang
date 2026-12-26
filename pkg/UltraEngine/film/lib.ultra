@@ -1,5 +1,5 @@
 use UltraEngine/animation/edit
-use UltraEngine/runtime/editor/document
+use UltraEngine/runtime/program
 
 // A script assembles an ordinary, editable Film. Picture advances the
 // playhead. Text and audio can straddle cuts without moving it.
@@ -107,6 +107,15 @@ fn film_scene (s:FilmScript, name:str, d:StudioDocument, trim, length) effects(a
   vec_push s.stages a
   return 1
 
+// Freeze the observed poses as ordinary Studio keys. The actor graphs
+// and input log stay in the game and never run during a film seek.
+fn film_take (s:FilmScript, name:str, t:SceneTake, trim, length) effects(alloc,trap)
+  if s == 0 || s.error.len; return 0; end
+  if t == 0 || trim < 0 || trim >= t.program.frames || length < 1 || length > t.program.frames-trim
+    return film_fail s "Keep the shot inside the recorded take."
+  end
+  return film_scene s name (take_bake t) trim length
+
 fn film_sound (s:FilmScript, source:str, at, trim, length, gain) effects(alloc)
   c = alloc FilmCue
   c.kind = FILM_AUDIO
@@ -146,18 +155,121 @@ fn film_fade (s:FilmScript, attack, release) effects(write)
   c.fade_out = release
   return 1
 
+// Validate overlays against the actual end of picture without changing the
+// author's editable timeline or recording an error on a nested script.
+fn _film_encoding (s:FilmScript) -> bytes effects(alloc)
+  cut = alloc Film
+  cut.name = s.edit.name
+  cut.frames = s.cursor
+  cut.cues = s.edit.cues
+  cut.count = s.edit.count
+  return film_write cut
+
 // Return a detached timeline. Re-reading also checks every authored byte
 // against the same format and limits as a project reopened in Studio.
 fn film_resolve (s:FilmScript) -> Film effects(alloc)
   if s.error.len; return 0; end
   if !s.cursor; film_fail s "Add at least one picture cue."; return 0; end
-  s.edit.frames = s.cursor
-  b = film_write s.edit
-  s.edit.frames = FILM_LIMIT
+  b = _film_encoding s
   f = film_read b
   if b != 0; bytes_free b; end
   if f == 0; film_fail s "A cue exceeds the picture duration or project limits."; end
   return f
+
+// Keep ASCII case aliases out of the same project on case-insensitive
+// volumes. Reuse requires the exact spelling and identical scene bytes.
+fn _film_alias (a:str, b:str) effects(read)
+  if a.len != b.len; return 0; end
+  for i in 0..a.len
+    x = a[i]
+    y = b[i]
+    if x >= 65 && x <= 90; x += 32; end
+    if y >= 65 && y <= 90; y += 32; end
+    if x != y; return 0; end
+  end
+  return 1
+
+// A stage and an external asset must never silently replace one another
+// when their timelines move into the same project directory.
+fn _film_reserved (s:FilmScript, name:str) effects(read)
+  embedded = (film_stage s name) != 0
+  for i in 0..s.edit.count
+    c = film_get s.edit i
+    if c.kind == FILM_AUDIO || c.kind == FILM_VIDEO
+      if c.kind == FILM_VIDEO && embedded && c.value == name; continue; end
+      if _film_alias c.value name; return 1; end
+    end
+  end
+  return 0
+
+fn _film_compatible (parent:FilmScript, child:FilmScript) effects(read)
+  for i in 0..parent.stages.len
+    a:FilmStage = vec_get parent.stages i
+    if _film_reserved child a.name; return 0; end
+  end
+  for i in 0..child.stages.len
+    b:FilmStage = vec_get child.stages i
+    if (_film_reserved child b.name) || (_film_reserved parent b.name); return 0; end
+    existing = film_stage parent b.name
+    if existing != 0
+      if existing.len != b.data.len; return 0; end
+      if !(mem_eq existing.ptr b.data.ptr existing.len); return 0; end
+    end
+  end
+  return 1
+
+// Flatten complete cuts into ordinary Studio cues. Decode each take
+// separately so changes to a fade or a title only affect that occurrence.
+fn film_sequence (parent:FilmScript, child:FilmScript, repeats) effects(alloc)
+  if parent == 0 || parent.error.len; return 0; end
+  if child == 0 || child == parent || child.error.len || child.cursor <= 0
+    return film_fail parent "Use a separate, complete film for each sequence."
+  end
+  // Bound both factors before multiplying to avoid overflow.
+  if repeats < 1 || repeats > 256 || child.cursor > FILM_LIMIT || child.edit.count > 256
+    return film_fail parent "Choose a sequence that fits the project limits."
+  end
+  if repeats*child.cursor > FILM_LIMIT-parent.cursor || repeats*child.edit.count > 256-parent.edit.count
+    return film_fail parent "The sequence exceeds the remaining frames or cues."
+  end
+  if !(_film_compatible parent child)
+    return film_fail parent "Use distinct paths for different sequence assets."
+  end
+  encoded = _film_encoding child
+  if encoded == 0; return film_fail parent "A cue exceeds the child sequence."; end
+  pending = film_script parent.edit.name
+  pending.cursor = parent.cursor
+  for i in 0..parent.edit.count
+    vec_push pending.edit.cues (film_get parent.edit i)
+  end
+  pending.edit.count = parent.edit.count
+  for take in 0..repeats
+    cut = film_read encoded
+    if cut == 0; film_fail pending "Invalid sequence."; break; end
+    for i in 0..cut.count
+      c = film_get cut i
+      c.start += pending.cursor
+      if !(_film_add pending c); break; end
+    end
+    if pending.error.len; break; end
+    pending.cursor += cut.frames
+  end
+  bytes_free encoded
+  if pending.error.len; return film_fail parent pending.error; end
+  for i in 0..child.stages.len
+    src:FilmStage = vec_get child.stages i
+    if (film_stage parent src.name) == 0
+      stage = alloc FilmStage
+      stage.name = src.name
+      stage.data = bytes_new src.data.len
+      bytes_push stage.data src.data.ptr src.data.len
+      vec_push parent.stages stage
+    end
+  end
+  parent.edit.cues = pending.edit.cues
+  parent.edit.count = pending.edit.count
+  parent.cursor = pending.cursor
+  return 1
 
 test film_script_rounds_positions_on_the_edit_clock
   assert_eq (film_seconds 0) 0
@@ -284,4 +396,114 @@ test film_script_project_and_cue_limits
   assert_eq (film_caption s "Too many" 2550 10) 0
   assert_eq s.edit.count 256
   assert_eq s.cursor FILM_LIMIT
+end
+
+test film_sequence_repeats_cross_cut_tracks_and_round_trips
+  child = film_script "Signal"
+  assert film_clip child "#grid" 4 10
+  assert film_sound child "Bell.pcm" 8 1 6 720
+  assert film_fade child 1 2
+  assert film_title child "OPEN" 6 8 31 47 82 FILM_LABEL 0xedbd45
+  assert film_caption child "Incoming" 9 4
+  assert film_clip child "#field" 6 10
+  assert film_fade child 0 4
+  pair = film_script "Pair"
+  assert film_sequence pair child 2
+  assert film_fade child 0 1
+  assert film_fade pair 0 3
+  first = film_get pair.edit 4
+  assert_eq first.fade_out 4
+  parent = film_script "Exit"
+  assert film_clip parent "#black" 0 5
+  assert film_sequence parent pair 2
+  assert film_fade pair 0 2
+  assert film_clip parent "#black" 0 1
+  cut = film_resolve parent
+  assert_ne cut 0
+  assert_eq cut.frames 86
+  assert_eq cut.count 22
+  for take in 0..4
+    start = 5+take*20
+    base = 1+take*5
+    assert_eq (film_find cut FILM_VIDEO (start+9)) base
+    assert_eq (film_find cut FILM_VIDEO (start+10)) (base+4)
+    assert_eq (film_find cut FILM_AUDIO (start+10)) (base+1)
+    assert_eq (film_find cut FILM_CAPTION (start+10)) (base+3)
+    sound = film_get cut (base+1)
+    assert_eq sound.trim 1
+    assert_eq sound.gain 720
+    assert_eq sound.fade_in 1
+    assert_eq sound.fade_out 2
+    title = film_get cut (base+2)
+    assert (title.value == "OPEN")
+    assert_eq title.start (start+6)
+    assert_eq title.style FILM_LABEL
+    assert_eq title.rgb 0xedbd45
+    shot = film_get cut (base+4)
+    assert_eq shot.trim 6
+    assert_eq shot.fade_out (4-take%2)
+  end
+end
+
+test film_sequence_snapshots_scenes_and_rejects_conflicts
+  d = document_create
+  assert document_meridian d
+  child = film_script "Model"
+  assert film_scene child "Model.uestudio" d 40 4
+  parent = film_script "Turntable"
+  assert film_sequence parent child 2
+  assert film_sequence parent child 1
+  assert_eq parent.stages.len 1
+  before = film_stage parent "Model.uestudio"
+  source = film_stage child "Model.uestudio"
+  source[0] = source[0] ^ 1
+  assert_ne before[0] source[0]
+  mem_copy d.data before.ptr before.len
+  assert document_load d before.len
+  assert (d.name == "Meridian")
+  assert document_atlas d
+  conflict = film_script "Conflict"
+  assert film_scene conflict "Other.uestudio" d 0 5
+  assert film_scene conflict "Model.uestudio" d 0 5
+  assert_eq (film_sequence parent conflict 2) 0
+  assert_eq parent.stages.len 1
+  assert_eq parent.edit.count 3
+  assert_eq parent.cursor 12
+  assert_eq conflict.error.len 0
+  external = film_script "External"
+  assert film_clip external "Model.uestudio" 0 5
+  assert_eq (film_sequence external conflict 1) 0
+  assert_eq external.stages.len 0
+  assert_eq external.cursor 5
+  alias = film_script "Alias"
+  assert film_scene alias "model.uestudio" d 0 1
+  assert_eq (film_sequence alias conflict 1) 0
+  assert_eq alias.stages.len 1
+  assert_eq alias.cursor 1
+end
+
+test film_sequence_checks_limits_before_appending
+  shot = film_script "Pulse"
+  assert film_clip shot "#orbit" 0 1
+  full = film_script "Full"
+  assert film_sequence full shot 256
+  assert_eq full.edit.count 256
+  assert_eq (film_sequence full shot 1) 0
+  assert_eq full.cursor 256
+  parent = film_script "End"
+  assert film_clip parent "#black" 0 (FILM_LIMIT-1)
+  assert_eq (film_sequence parent shot 2) 0
+  assert_eq parent.cursor (FILM_LIMIT-1)
+  assert_eq parent.edit.count 1
+  assert_eq (film_sequence (film_script "Zero") shot 0) 0
+  assert_eq (film_sequence (film_script "Large") shot 9223372036854775807) 0
+  assert film_caption shot "Outside" 1 1
+  bad = film_script "Invalid"
+  assert_eq (film_sequence bad shot 1) 0
+  assert_eq bad.edit.count 0
+  assert_eq shot.error.len 0
+  assert film_clip shot "#grid" 0 1
+  assert film_sequence (film_script "Corrected") shot 1
+  assert_eq (film_sequence shot shot 1) 0
+  assert_eq shot.cursor 2
 end

@@ -1,0 +1,144 @@
+use UltraEngine/runtime/program
+use UltraEngine/core/math/turns
+
+// Charge the three locks on a suspended power relay. The player and
+// the automated take send exactly the same input to the same actor.
+const RELAY_PULSE = 1
+const RELAY_OPEN = 2
+const RELAY_LIT = 6
+const RELAY_MISSED = 7
+const RELAY_FRAMES = 192
+
+fn _part (d:StudioDocument, name:str, shape, y, radius, minor, rgb, metal, glow) -> StudioObject effects(write,trap)
+  o = document_object d (document_add d shape)
+  o.name = name
+  o.y = y
+  o.size = radius
+  o.minor = minor
+  o.rgb = rgb
+  o.metal = metal
+  o.glow = glow
+  return o
+
+fn _housing () -> StudioDocument effects(alloc,trap)
+  d = document_create
+  d.name = "The relay"
+  if !(document_begin d); return 0; end
+  // The pulse, three indicator tracks, and two halves of the iris
+  // occupy the first six slots. The rest is mechanical set dressing.
+  core = _part d "Plasma" STUDIO_CRYSTAL 106 20 1 0x39f4ee 84 42
+  for i in 0..3
+    band = _part d "Charge indicator" STUDIO_TORUS (100+i*6) (35+i*2) 1 0xffac56 180 0
+    band.pitch = 32
+  end
+  for i in 0..2
+    _part d "Magnetic clamp" STUDIO_CYLINDER (72+68*i) 27 5 0x485461 238 0
+  end
+  for i in 0..3
+    shell = _part d "Suspension" STUDIO_TORUS 106 (55+i*15) (3+i) 0xb98953 245 0
+    seam = _part d "Etched circuit" STUDIO_TORUS 106 (51+i*14) 1 0x59dae2 96 40
+    if i == 1; shell.rgb = 0x748890; end
+    for j in 0..24
+      t = j*4096/24
+      shell.yaw = (i*653+t*(i+1)) & 4095
+      shell.pitch = 1024+((game_cos (t*2+i*455))*430 >> 10)
+      seam.yaw = shell.yaw
+      seam.pitch = shell.pitch
+      doc_key shell (j*10)
+      doc_key seam (j*10)
+    end
+  end
+  _part d "Foot" STUDIO_CYLINDER 5 110 5 0x252e38 222 0
+  _part d "Lip" STUDIO_CYLINDER 11 92 1 0xc79660 252 0
+  _part d "Insulator" STUDIO_CYLINDER 14 88 2 0x27303b 180 0
+  _part d "Exciter" STUDIO_TORUS 17 69 1 0x99eaeb 98 80
+  _part d "Bearing" STUDIO_CYLINDER 20 39 5 0x101b24 232 0
+  _part d "Anode" STUDIO_TORUS 25 33 1 0xff9155 60 185
+  for j in 0..12
+    t = j*4096/12
+    pin = _part d "Contact" STUDIO_BOX 17 3 1 0xd9aa78 237 0
+    pin.x = ((game_cos t)*79) >> 10
+    pin.z = ((game_sin t)*79) >> 10
+    pin.yaw = -t
+  end
+  for i in 0..24
+    core.yaw = (i*512) & 4095
+    core.roll = (game_sin (i*512))*170 >> 10
+    doc_key core (i*10)
+  end
+  d.selected = 0
+  if !(document_commit d); return 0; end
+  return d
+
+fn _locks (window) -> Behavior effects(alloc)
+  b = behavior_create 8 0 9
+  for i in 0..3
+    waiting = i*2
+    if !(behavior_on b waiting RELAY_OPEN (waiting+1)); return 0; end
+    if !(behavior_when b (waiting+1) RELAY_PULSE 1 1 (waiting+2)); return 0; end
+    if !(behavior_after b (waiting+1) window RELAY_MISSED); return 0; end
+  end
+  return b
+
+fn _ramp (p:SceneProgram, state, slot, channel, first, last, ticks) effects(alloc)
+  if !(program_key p 0 state slot channel 0 first TRACK_EASE); return 0; end
+  return program_key p 0 state slot channel ticks last TRACK_HOLD
+
+fn _indicators (p:SceneProgram, state) effects(alloc)
+  for i in 0..3
+    locked = state != RELAY_MISSED && i < state/2
+    bright = if locked then 202 else 0 end
+    if !(program_key p 0 state (1+i) CHANNEL_GLOW 0 bright TRACK_HOLD); return 0; end
+    if locked
+      delta = if i == 1 then 0 elif i == 0 then -1 else 1 end
+      height = 106+delta*33
+      radius = 74+i*9
+      if state == 2*(i+1)
+        if !(_ramp p state (1+i) CHANNEL_Y (100+6*i) height 15); return 0; end
+        if !(_ramp p state (1+i) CHANNEL_SIZE (35+2*i) radius 18); return 0; end
+      else
+        if !(program_key p 0 state (1+i) CHANNEL_Y 0 height TRACK_HOLD); return 0; end
+        if !(program_key p 0 state (1+i) CHANNEL_SIZE 0 radius TRACK_HOLD); return 0; end
+      end
+    end
+  end
+  return 1
+
+fn relay_program (window) -> SceneProgram effects(alloc,trap)
+  if window < 8 || window > 28; return 0; end
+  p = scene_program (_housing) RELAY_FRAMES 3
+  if (program_role p (_locks window)) != 0; return 0; end
+  for i in 0..3
+    if !(program_trigger p (30+48*i) RELAY_OPEN i); return 0; end
+  end
+  for state in 0..8
+    failed = state == RELAY_MISSED
+    ready = state == RELAY_LIT
+    active = state&1 && !failed
+    if !(_indicators p state); return 0; end
+    size = if failed then 6 elif ready then 47 elif active then 32 else 18 end
+    glow = if failed then 8 elif active then 235 elif ready then 180 else 31 end
+    start = if failed then 30 elif active || !state then 18 else 32 end
+    if !(_ramp p state 0 CHANNEL_SIZE start size (if ready then 19 else 6 end)); return 0; end
+    if !(_ramp p state 0 CHANNEL_GLOW (if !state then 16 elif active then 31 else 250 end) glow 6); return 0; end
+    if failed || ready
+      if !(program_key p 0 state 0 CHANNEL_RED 0 255 TRACK_HOLD); return 0; end
+      if !(program_key p 0 state 0 CHANNEL_GREEN 0 (if failed then 28 else 172 end) TRACK_HOLD); return 0; end
+      if !(program_key p 0 state 0 CHANNEL_BLUE 0 31 TRACK_HOLD); return 0; end
+    end
+    gap = if ready then 71 elif failed then 14 elif active then 49 else 34 end
+    for side in 0..2
+      sign = 2*side-1
+      from = if active || !state then 34 else 49 end
+      if !(_ramp p state (4+side) CHANNEL_Y (106+sign*from) (106+sign*gap) 9); return 0; end
+    end
+  end
+  return p
+
+fn relay_replay (t:SceneTake, pulses, delay) effects(write,trap)
+  if pulses < 0 || pulses > 3 || delay < 0 || delay >= 48; return 0; end
+  if !(take_reset t); return 0; end
+  for i in 0..pulses
+    if !(take_seek t (30+i*48+delay)) || !(take_input t RELAY_PULSE 1); return 0; end
+  end
+  return take_seek t (RELAY_FRAMES-1)

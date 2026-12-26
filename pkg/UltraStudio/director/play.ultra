@@ -1,0 +1,230 @@
+use UltraEngine/runtime/program
+use ../platform
+use ../viewport
+
+const _DIRECTOR_KEY_R = 15
+const _DIRECTOR_FOOTER = 42
+
+struct _TakeMonitor
+  take: SceneTake
+  channel: i64
+  host: StudioHost
+  view: StudioViewport
+  label: bytes
+  held: i64
+  dirty: i64
+  origin: i64
+end
+
+// Floor the playhead and ceil its next deadline. At 30 Hz, for example,
+// frame one starts at 34 ms and frame three starts at exactly 100 ms.
+fn _director_deadline (frame) effects(pure)
+  return (frame*1000+STUDIO_FPS-1)/STUDIO_FPS
+
+fn _director_frame (frames, elapsed) effects(pure)
+  if elapsed >= (_director_deadline frames); return frames-1; end
+  return (max 0 elapsed)*STUDIO_FPS/1000
+
+fn _director_event (m:_TakeMonitor, e:UiEvent, now) effects(write,trap)
+  if e.kind == UI_EVT_CLOSE || e.kind == UI_EVT_QUIT; return 0; end
+  if e.kind == UI_EVT_RESIZE || e.kind == UI_EVT_REDRAW; m.dirty = 1; end
+  fire = e.kind == UI_EVT_MOUSE_DOWN && e.button == UI_BTN_LEFT
+  if e.kind == UI_EVT_KEY_UP || e.kind == UI_EVT_KEY_DOWN
+    if e.kind == UI_EVT_KEY_DOWN && e.key == UI_KEY_ESCAPE; return 0; end
+    if e.key != UI_KEY_SPACE && e.key != _DIRECTOR_KEY_R; return 1; end
+    mask = 1 << e.key
+    if e.kind == UI_EVT_KEY_UP
+      m.held &= mask ^ (-1)
+      return 1
+    end
+    if m.held & mask; return 1; end
+    m.held |= mask
+    if e.key == _DIRECTOR_KEY_R
+      if !(take_reset m.take); return 0; end
+      m.origin = now
+      m.dirty = 1
+      return 1
+    end
+    fire = 1
+  end
+  if fire
+    track = m.take.inputs.track
+    if track.count < track.capacity
+      if !(take_input m.take m.channel 1); return 0; end
+      m.dirty = 1
+    end
+  end
+  return 1
+
+fn _director_footer (m:_TakeMonitor) effects(io)
+  h = m.host
+  t = m.take
+  start = max 0 (h.height-_DIRECTOR_FOOTER)
+  studio_rect h 0 start h.width _DIRECTOR_FOOTER 0x101517
+  frames = t.program.frames
+  track = t.inputs.track
+  studio_rect h 0 start h.width 3 0x3b454c
+  studio_rect h 0 start ((t.frame+1)*h.width/frames) 3 0x61d4c4
+  for i in 0..track.count
+    studio_rect h (track.cues[i].first*h.width/frames) start 2 7 0xffb569
+  end
+  b = m.label
+  bytes_clear b
+  bytes_push_u8 b '0'
+  bytes_push_i64 b (t.frame/STUDIO_FPS)
+  bytes_push_u8 b ':'
+  if t.frame%STUDIO_FPS < 10; bytes_push_u8 b '0'; end
+  bytes_push_i64 b (t.frame%STUDIO_FPS)
+  bytes_push b "    CUES "
+  bytes_push_i64 b track.count
+  if track.count >= track.capacity; bytes_push b " FULL"; end
+  studio_text_buf h 14 (start+14) 12 STUDIO_MONO 0xffb569 (bytes_as_ptr b) b.len
+  if h.width >= 560
+    studio_text h (h.width-332) (start+14) 12 STUDIO_REGULAR 0xe1e9ec "Click or Space to cue      R to start over      Esc to cancel"
+  elif h.width >= 330
+    studio_text h (h.width-138) (start+14) 12 STUDIO_REGULAR 0xe1e9ec "Click or Space to cue"
+  end
+  return 1
+
+// Letterbox the same camera as the film, in logical points. Keep both
+// Retina pixel dimensions inside viewport_render's 8192-pixel limit.
+fn _director_units (width, height, scale) effects(trap)
+  return max 0 (min (512/scale) (min (width/16) ((height-_DIRECTOR_FOOTER)/9)))
+
+fn _director_paint (m:_TakeMonitor) effects(io)
+  h = m.host
+  v = m.view
+  k = h.scale
+  units = _director_units h.width h.height k
+  w = 16*units
+  height = 9*units
+  left = (h.width-w)/2
+  top = (h.height-_DIRECTOR_FOOTER-height)/2
+  if !units
+    studio_rect h 0 0 h.width h.height 0x06080a
+  else
+    if !(viewport_render v m.take.doc (w*k) (height*k) 0 0 490); return 0; end
+    studio_rect h 0 0 h.width top 0x06080a
+    studio_rect h 0 (top+height) h.width (h.height-top-height) 0x06080a
+    studio_rect h 0 top left height 0x06080a
+    studio_rect h (left+w) top (h.width-left-w) height 0x06080a
+    dst = ptr_cast(u8, h.pixels)
+    src = ptr_cast(u8, v.pixels)
+    for row in 0..v.height
+      offset = ((top*k+row)*h.stride+left*k)*4
+      mem_copy (dst+offset) (src+row*v.width*4) (v.width*4)
+    end
+  end
+  _director_footer m
+  m.dirty = 0
+  return studio_present h
+
+fn _director_loop (m:_TakeMonitor, limit_ms) effects(io)
+  h = m.host
+  t = m.take
+  frames = t.program.frames
+  if !(take_seek t 0) || !(_director_paint m); return 0; end
+  start = studio_now
+  m.origin = start
+  while !h.closed
+    now = studio_now
+    wait = (_director_deadline (t.frame+1))-(now-m.origin)
+    if limit_ms; wait = min wait (limit_ms-(now-start)); end
+    studio_poll h (max 0 wait)
+    now = studio_now
+    expired = limit_ms && now-start >= limit_ms
+    if expired; now = start+limit_ms; end
+    frame = _director_frame frames (now-m.origin)
+    if frame != t.frame
+      if !(take_seek t frame); return 0; end
+      m.dirty = 1
+    end
+    while 1
+      e = studio_event h
+      if e == 0; break; end
+      if !(_director_event m e now); return 0; end
+    end
+    if m.dirty && !(_director_paint m); return 0; end
+    if expired || now-m.origin >= (_director_deadline frames); return 1; end
+  end
+  return 0
+
+// Play one pass, keeping the recorded inputs and the final pose for baking.
+// A positive test limit includes restarts. Close and Escape cancel the pass.
+fn director_play (t:SceneTake, channel, limit_ms) effects(io,state,trap)
+  if t == 0 || channel < 0 || channel > 2147483647 || limit_ms < 0; return 0; end
+  v = viewport_create
+  if v == 0; return 0; end
+  v.lens = 1
+  v.movie = 1
+  v.camera.move = 1
+  v.camera.smooth = 0
+  v.grid = 0
+  v.quality = 1
+  h = studio_host 1024 (576+_DIRECTOR_FOOTER) 0
+  if h == 0; viewport_close v; return 0; end
+  m = alloc _TakeMonitor
+  m.take = t
+  m.channel = channel
+  m.host = h
+  m.view = v
+  m.label = bytes_new 64
+  selected = t.doc.selected
+  t.doc.selected = -1
+  ok = _director_loop m limit_ms
+  t.doc.selected = selected
+  bytes_free m.label
+  studio_close h
+  viewport_close v
+  return ok
+
+test director_clock_and_viewport_boundaries
+  for i in 0..STUDIO_FRAMES
+    assert_eq (_director_frame STUDIO_FRAMES (_director_deadline i)) i
+    assert_eq (_director_frame STUDIO_FRAMES ((_director_deadline (i+1))-1)) i
+  end
+  assert_eq (_director_frame 1 9223372036854775807) 0
+  assert_eq (_director_units 1024 618 2) 64
+  assert_eq (_director_units 10 4 1) 0
+  assert_eq (_director_units 8192 8192 2) 256
+end
+
+test director_keys_record_once_and_restart
+  d = document_create
+  assert document_meridian d
+  p = scene_program d 10 1
+  t = program_play p 2
+  assert take_seek t 5
+  m = alloc _TakeMonitor
+  m.take = t
+  m.channel = 41
+  e = ui_event_new UI_EVT_KEY_DOWN
+  e.key = UI_KEY_SPACE
+  assert _director_event m e 100
+  assert _director_event m e 110
+  assert_eq t.inputs.track.count 1
+  assert_eq t.inputs.track.cues[0].first 5
+  assert_eq t.inputs.track.cues[0].channel 41
+  assert_eq t.inputs.track.cues[0].payload 1
+  e.kind = UI_EVT_KEY_UP
+  assert _director_event m e 130
+  e.kind = UI_EVT_KEY_DOWN
+  assert _director_event m e 140
+  assert_eq t.inputs.track.count 2
+  e.key = _DIRECTOR_KEY_R
+  assert _director_event m e 150
+  assert_eq t.frame 0
+  assert_eq t.inputs.track.count 0
+  assert_eq m.origin 150
+  assert _director_event m e 175
+  assert_eq m.origin 150
+  e.kind = UI_EVT_MOUSE_DOWN
+  e.button = UI_BTN_LEFT
+  assert _director_event m e 176
+  assert_eq t.inputs.track.count 1
+  e.kind = UI_EVT_KEY_DOWN
+  e.key = UI_KEY_ESCAPE
+  assert !(_director_event m e 200)
+  e.kind = UI_EVT_CLOSE
+  assert !(_director_event m e 201)
+end

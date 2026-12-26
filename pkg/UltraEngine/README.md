@@ -1,5 +1,7 @@
 # UltraEngine
 
+[Play and record UltraRelay](../../examples/ultrarelay/). Combine [actor rules](runtime/behavior/), [timed events](animation/events/) and [scene programs](runtime/program/) to turn live input into editable animation. [Reuse a cut](film/compose/) or [export a static mesh as GLB](assets/glb/).
+
 Build a fixed-step game or sample a short film at a specific frame. Ultra handles simulation and sampling. The optional native film renderer supplies Metal shading code to the host. Browser examples can present a software framebuffer or send projected triangles and Ultra-generated shaders to WebGL2.
 
 ## Create a film or game

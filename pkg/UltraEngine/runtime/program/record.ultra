@@ -1,0 +1,195 @@
+use ./take
+
+// UTAK 1 stores raw inputs, including ignored presses and events beyond the
+// cursor. Keep insertion order even when the author recorded out of order.
+// Numeric fields are little endian. Payloads store all 64 bits.
+const _TAKE_HEADER = 20
+const _TAKE_INPUT = 16
+const _TAKE_LIMIT = 4096
+
+fn _take_put32 (b:bytes, value) effects(alloc)
+  for k in 0..4
+    bytes_push_u8 b ((value >> (8*k)) & 255)
+  end
+  return 1
+
+fn _take_get32 (b:bytes, at) effects(read)
+  return b[at] | (b[at+1] << 8) | (b[at+2] << 16) | (b[at+3] << 24)
+
+fn take_write (t:SceneTake) -> bytes effects(alloc,trap)
+  if !(take_ready t) || t.frame < 0 || t.frame >= t.program.frames; return 0; end
+  track = t.inputs.track
+  if track.count < 0 || track.count > _TAKE_LIMIT || track.count > track.capacity; return 0; end
+  b = bytes_new (_TAKE_HEADER+_TAKE_INPUT*track.count)
+  bytes_push b "UTAK"
+  _take_put32 b 1
+  _take_put32 b t.program.frames
+  _take_put32 b t.frame
+  _take_put32 b track.count
+  for i in 0..track.count
+    cue = track.cues[i]
+    if cue.first < 0 || cue.first >= t.program.frames || cue.end_frame != cue.first+1 || cue.channel < 0 || cue.channel > 2147483647
+      bytes_free b
+      return 0
+    end
+    _take_put32 b cue.first
+    _take_put32 b cue.channel
+    _take_put32 b cue.payload
+    _take_put32 b (cue.payload >> 32)
+  end
+  return b
+
+// Check every record before touching the existing take. A validated input
+// fits the preallocated player. The replay follows the usual dispatch order
+// including frame zero, with all timers and scripted cues recomputed.
+fn take_read (t:SceneTake, b:bytes) effects(write,trap)
+  if !(take_ready t) || b == 0 || b.len < _TAKE_HEADER; return 0; end
+  if b.ptr[0..4] != "UTAK" || (_take_get32 b 4) != 1; return 0; end
+  frames = _take_get32 b 8
+  cursor = _take_get32 b 12
+  count = _take_get32 b 16
+  if frames != t.program.frames || cursor >= frames; return 0; end
+  track = t.inputs.track
+  if count > _TAKE_LIMIT || count > track.capacity || b.len != _TAKE_HEADER+_TAKE_INPUT*count; return 0; end
+  for i in 0..count
+    at = _TAKE_HEADER+_TAKE_INPUT*i
+    if (_take_get32 b at) >= frames || (_take_get32 b (at+4)) > 2147483647; return 0; end
+  end
+  track.count = 0
+  for i in 0..count
+    at = _TAKE_HEADER+_TAKE_INPUT*i
+    payload = (_take_get32 b (at+8)) | ((_take_get32 b (at+12)) << 32)
+    event_trigger track (_take_get32 b at) (_take_get32 b (at+4)) payload
+  end
+  for a in t.actors
+    behavior_reset a
+  end
+  t.frame = -1
+  return take_seek t cursor
+
+fn _record_player (capacity) -> SceneTake effects(alloc,trap)
+  d = document_create
+  document_add d STUDIO_BOX
+  p = scene_program d 24 1
+  b = behavior_create 3 0 3
+  behavior_on b 0 1 1
+  behavior_on b 1 2147483647 2
+  behavior_on b 2 7 1
+  program_role p b
+  program_key p 0 2 0 CHANNEL_GLOW 0 187 TRACK_HOLD
+  program_trigger p 0 1 33
+  return program_play p capacity
+
+test take_record_round_trip
+  t = _record_player 4
+  hi = 9223372036854775807
+  lo = -hi-1
+  assert take_seek t 23
+  assert take_input t 7 hi
+  assert take_seek t 0
+  assert take_input t 0 (-1)
+  assert take_input t 2147483647 lo
+  assert take_seek t 6
+  b = take_write t
+  assert_ne b 0
+  assert_eq b.len 68
+  assert_eq b[20] 23
+  assert_eq b[35] 127
+  assert_eq b[67] 128
+  dst = _record_player 3
+  assert take_seek dst 23
+  assert take_read dst b
+  assert_eq dst.frame 6
+  assert_eq dst.inputs.track.count 3
+  assert_eq dst.actors[0].payload lo
+  assert_eq dst.actors[0].elapsed 6
+  assert_eq (document_object dst.doc 0).glow 187
+  copy = take_write dst
+  assert_eq b.len copy.len
+  assert mem_eq b.ptr copy.ptr b.len
+  assert take_seek dst 23
+  assert_eq dst.actors[0].payload hi
+  assert_eq dst.actors[0].state 1
+end
+
+test take_record_orders_simultaneous_inputs_and_restores_empty
+  t = _record_player 4
+  empty = take_write t
+  assert_eq empty.len 20
+  assert take_input t 2147483647 11
+  assert take_input t 7 22
+  assert take_input t 2147483647 44
+  ordered = take_write t
+  assert take_read t empty
+  assert_eq t.frame 0
+  assert_eq t.inputs.track.count 0
+  assert_eq t.actors[0].state 1
+  assert_eq t.actors[0].payload 33
+  assert_eq (document_object t.doc 0).glow 0
+  assert take_read t ordered
+  assert_eq t.actors[0].state 2
+  assert_eq t.actors[0].payload 44
+  bytes_free ordered
+  assert take_seek t 20
+  assert take_seek t 0
+  assert_eq t.actors[0].payload 44
+end
+
+test take_record_rejects_corruption_without_writes
+  src = _record_player 2
+  assert take_input src 2147483647 8
+  assert take_seek src 23
+  assert take_input src 7 33
+  data = take_write src
+  dst = _record_player 2
+  assert take_seek dst 4
+  assert take_input dst 2147483647 15
+  assert take_seek dst 16
+  before = take_write dst
+  assert !(take_read dst 0)
+  assert !(take_read (_record_player 1) data)
+  for n in 0..data.len
+    truncated = bytes_new data.len
+    bytes_push truncated data.ptr n
+    assert !(take_read dst truncated)
+    bytes_free truncated
+  end
+  for i in 0..6
+    // Magic, version, duration, cursor, count and the last channel.
+    at = if i == 5 then 43 else i*4 end
+    old = data[at]
+    data[at] = 255
+    assert !(take_read dst data)
+    data[at] = old
+  end
+  data[36] = 24
+  assert !(take_read dst data)
+  data[36] = 23
+  assert document_begin dst.doc
+  assert !(take_read dst data)
+  assert_eq (take_write dst) 0
+  assert document_cancel dst.doc
+  bytes_push_u8 data 0
+  assert !(take_read dst data)
+  assert_eq dst.frame 16
+  assert_eq dst.actors[0].elapsed 12
+  assert_eq dst.actors[0].payload 15
+  after = take_write dst
+  assert_eq before.len after.len
+  assert mem_eq before.ptr after.ptr before.len
+end
+
+test take_record_at_input_limit
+  t = _record_player 4096
+  for i in 0..4096
+    assert take_input t 0 (i-2000)
+  end
+  b = take_write t
+  assert_eq b.len 65556
+  assert take_reset t
+  assert take_read t b
+  assert_eq t.inputs.track.count 4096
+  assert_eq t.inputs.track.cues[0].payload (-2000)
+  assert_eq t.inputs.track.cues[4095].payload 2095
+  assert !(take_input t 7 123)
+end

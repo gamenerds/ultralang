@@ -1,0 +1,160 @@
+use ./model
+
+fn _channel_write (o:StudioObject, channel, value) effects(write)
+  match channel
+    CHANNEL_X => o.x = value
+    CHANNEL_Y => o.y = value
+    CHANNEL_Z => o.z = value
+    CHANNEL_YAW => o.yaw = value
+    CHANNEL_PITCH => o.pitch = value
+    CHANNEL_ROLL => o.roll = value
+    CHANNEL_SIZE => o.size = value
+    CHANNEL_MINOR => o.minor = value
+    CHANNEL_RED => o.rgb = (o.rgb & 0xffff) | (value << 16)
+    CHANNEL_GREEN => o.rgb = (o.rgb & 0xff00ff) | (value << 8)
+    CHANNEL_BLUE => o.rgb = (o.rgb & 0xffff00) | value
+    CHANNEL_METAL => o.metal = value
+    CHANNEL_GLOW => o.glow = value
+  end
+  return 1
+
+struct SceneTake
+  program: SceneProgram
+  doc: StudioDocument
+  revision: i64
+  rest: ptr i32
+  frame: i64
+  actors: Vec<BehaviorActor>
+  scheduled: EventPlayer
+  inputs: EventPlayer
+end
+
+fn _program_copy (p:SceneProgram) -> StudioDocument effects(alloc,trap)
+  d = document_create
+  if p.source.len > d.capacity; return 0; end
+  mem_copy d.data (bytes_as_ptr p.source) p.source.len
+  if !(document_load d p.source.len); return 0; end
+  return d
+
+// t.doc is a render view. Refuse editor transactions and stale bindings
+// before touching the actor clocks, event buffer or recorded input.
+fn take_ready (t:SceneTake) effects(read)
+  return t != 0 && t.doc != 0 && !t.doc.editing && t.doc.revision == t.revision
+
+fn _take_send (t:SceneTake, channel, payload) effects(write)
+  for a in t.actors
+    behavior_send a channel payload
+  end
+  return 1
+
+fn _take_dispatch (t:SceneTake, stream:EventPlayer, frame) effects(write,trap)
+  if !(events_sample stream frame); return 0; end
+  for i in 0..stream.count
+    hit = event_get stream i
+    _take_send t hit.channel hit.payload
+  end
+  return 1
+
+// Always sample an unmodified source for the properties a state doesn't
+// animate. Static objects need an explicit restore because doc_sample
+// deliberately leaves unkeyed objects alone.
+fn _take_pose (t:SceneTake) effects(write,trap)
+  d = t.doc
+  if !(document_seek d t.frame); return 0; end
+  for id in 0..STUDIO_SLOTS
+    if !(t.program.bound & (1 << id)); continue; end
+    o = document_object d id
+    if !o.keys; doc_present o t.rest (id*STUDIO_ROW); end
+  end
+  for c in t.program.curves
+    a = t.actors[c.actor]
+    if c.state != a.state; continue; end
+    value = track_sample c.keys a.elapsed
+    _channel_write (document_object d c.slot) c.channel value
+  end
+  return 1
+
+// Rebuild internal state without forwarding side effects to the host.
+// On a frame boundary, timers fire first, then scripted cues, then input.
+fn take_seek (t:SceneTake, frame) effects(write,trap)
+  if !(take_ready t) || frame < 0 || frame >= t.program.frames; return 0; end
+  if frame < t.frame
+    for a in t.actors
+      behavior_reset a
+    end
+    t.frame = -1
+  end
+  while t.frame < frame
+    next = t.frame+1
+    if next
+      for a in t.actors
+        if !(behavior_step a 1); return 0; end
+      end
+    end
+    if !(_take_dispatch t t.scheduled next) || !(_take_dispatch t t.inputs next); return 0; end
+    t.frame = next
+  end
+  return _take_pose t
+
+fn program_play (p:SceneProgram, input_capacity) -> SceneTake effects(alloc,trap)
+  if p == 0 || input_capacity < 1 || input_capacity > 4096; return 0; end
+  d = _program_copy p
+  if d == 0; return 0; end
+  t = alloc SceneTake
+  t.doc = d
+  t.revision = d.revision
+  t.rest = ptr_cast(i32,buf_alloc (STUDIO_SLOTS*STUDIO_ROW*4))
+  t.program = p
+  t.frame = -1
+  t.actors = vec_new<BehaviorActor>
+  for b in p.roles
+    vec_push t.actors (behavior_actor b)
+  end
+  t.scheduled = events_player p.cues p.cues.capacity
+  recorded = events_create p.frames input_capacity
+  t.inputs = events_player recorded input_capacity
+  for id in 0..STUDIO_SLOTS
+    o = document_object d id
+    if o != 0; doc_capture o t.rest (id*STUDIO_ROW); end
+  end
+  p.sealed = 1
+  if !(take_seek t 0); return 0; end
+  return t
+
+// Record even an ignored button press. Editing an earlier frame can change
+// which later inputs are consumed. Existing future inputs stay on the take.
+fn take_input (t:SceneTake, channel, payload) effects(write,trap)
+  if !(take_ready t) || channel < 0 || channel > 2147483647; return 0; end
+  if !(event_trigger t.inputs.track t.frame channel payload); return 0; end
+  _take_send t channel payload
+  return _take_pose t
+
+fn take_reset (t:SceneTake) effects(write,trap)
+  if !(take_ready t); return 0; end
+  t.inputs.track.count = 0
+  for a in t.actors
+    behavior_reset a
+  end
+  t.frame = -1
+  return take_seek t 0
+
+// Bake into a separate editable document. Preserve the original tracks on
+// unaffected objects, including any keys beyond the end of this shot.
+fn take_bake (t:SceneTake) -> StudioDocument effects(alloc,trap)
+  if !(take_ready t); return 0; end
+  d = _program_copy t.program
+  if d == 0 || !(document_begin d); return 0; end
+  saved = t.frame
+  for frame in 0..t.program.frames
+    if !(take_seek t frame); return 0; end
+    for slot in 0..STUDIO_SLOTS
+      if !(t.program.bound & (1 << slot)); continue; end
+      src = document_object t.doc slot
+      dst = document_object d slot
+      doc_capture src dst.sample 0
+      doc_present dst dst.sample 0
+      doc_key dst frame
+    end
+  end
+  if !(take_seek t saved) || !(document_commit d) || !(document_seek d 0); return 0; end
+  return d

@@ -1,0 +1,259 @@
+use UltraEngine/render/mesh/data
+
+// One record per triangle corner. Duplicating shared positions allows
+// adjacent faces to have independent flat normals and literal colors.
+const GLB_STRIDE = 32
+
+// IEC sRGB transfer function, rounded to linear 16-bit vertex colors.
+// For x = byte/255, use x/12.92 up to 0.04045, else ((x+.055)/1.055)^2.4.
+const _GLB_LINEAR = [
+  0, 20, 40, 60, 80, 99, 119, 139, 159, 179, 199, 219, 241, 264, 288, 313,
+  340, 367, 396, 427, 458, 491, 526, 562, 599, 637, 677, 718, 761, 805, 851, 898,
+  947, 997, 1048, 1101, 1156, 1212, 1270, 1330, 1391, 1453, 1517, 1583, 1651, 1720, 1790, 1863,
+  1937, 2013, 2090, 2170, 2250, 2333, 2418, 2504, 2592, 2681, 2773, 2866, 2961, 3058, 3157, 3258,
+  3360, 3464, 3570, 3678, 3788, 3900, 4014, 4129, 4247, 4366, 4488, 4611, 4736, 4864, 4993, 5124,
+  5257, 5392, 5530, 5669, 5810, 5953, 6099, 6246, 6395, 6547, 6700, 6856, 7014, 7174, 7335, 7500,
+  7666, 7834, 8004, 8177, 8352, 8528, 8708, 8889, 9072, 9258, 9445, 9635, 9828, 10022, 10219, 10417,
+  10619, 10822, 11028, 11235, 11446, 11658, 11873, 12090, 12309, 12530, 12754, 12980, 13209, 13440, 13673, 13909,
+  14146, 14387, 14629, 14874, 15122, 15371, 15623, 15878, 16135, 16394, 16656, 16920, 17187, 17456, 17727, 18001,
+  18277, 18556, 18837, 19121, 19407, 19696, 19987, 20281, 20577, 20876, 21177, 21481, 21787, 22096, 22407, 22721,
+  23038, 23357, 23678, 24002, 24329, 24658, 24990, 25325, 25662, 26001, 26344, 26688, 27036, 27386, 27739, 28094,
+  28452, 28813, 29176, 29542, 29911, 30282, 30656, 31033, 31412, 31794, 32179, 32567, 32957, 33350, 33745, 34143,
+  34544, 34948, 35355, 35764, 36176, 36591, 37008, 37429, 37852, 38278, 38706, 39138, 39572, 40009, 40449, 40891,
+  41337, 41785, 42236, 42690, 43147, 43606, 44069, 44534, 45002, 45473, 45947, 46423, 46903, 47385, 47871, 48359,
+  48850, 49344, 49841, 50341, 50844, 51349, 51858, 52369, 52884, 53401, 53921, 54445, 54971, 55500, 56032, 56567,
+  57105, 57646, 58190, 58737, 59287, 59840, 60396, 60955, 61517, 62082, 62650, 63221, 63795, 64372, 64952, 65535
+]
+
+fn _glb_word (out:bytes, bits) effects(alloc)
+  bytes_push_u8 out (bits & 255)
+  bytes_push_u8 out ((bits >> 8) & 255)
+  bytes_push_u8 out ((bits >> 16) & 255)
+  bytes_push_u8 out ((bits >> 24) & 255)
+
+fn _glb_name (out:bytes, name:str) effects(alloc)
+  bytes_push_u8 out 34
+  for i in 0..name.len
+    c = name[i]
+    if c == 34 || c == 92; bytes_push_u8 out 92; end
+    bytes_push_u8 out c
+  end
+  bytes_push_u8 out 34
+
+fn _glb_bounds (out:bytes, x, y, z) effects(alloc)
+  bytes_push_u8 out 91
+  bytes_push_i64 out x
+  bytes_push_u8 out 44
+  bytes_push_i64 out y
+  bytes_push_u8 out 44
+  bytes_push_i64 out z
+  bytes_push_u8 out 93
+
+fn _glb_json (m:Mesh, name:str) -> bytes effects(alloc)
+  // POSITION bounds must cover exactly the exported corners. The Mesh
+  // bounds also include unreferenced vertices, so compute them afresh.
+  x0 = MESH_COORD_LIMIT
+  y0 = MESH_COORD_LIMIT
+  z0 = MESH_COORD_LIMIT
+  x1 = -MESH_COORD_LIMIT
+  y1 = -MESH_COORD_LIMIT
+  z1 = -MESH_COORD_LIMIT
+  count = m.faces*3
+  for i in 0..count
+    at = 3*m.indices[i]
+    x0 = min x0 m.xyz[at]
+    x1 = max x1 m.xyz[at]
+    y0 = min y0 m.xyz[at+1]
+    y1 = max y1 m.xyz[at+1]
+    z0 = min z0 m.xyz[at+2]
+    z1 = max z1 m.xyz[at+2]
+  end
+  size = count*GLB_STRIDE
+  b = bytes_new 1024
+  bytes_push b "{\"asset\":{\"version\":\"2.0\",\"generator\":\"UltraEngine\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+  bytes_push b "\"nodes\":[{\"mesh\":0,\"name\":"
+  _glb_name b name
+  bytes_push b "}],\"meshes\":[{\"name\":"
+  _glb_name b name
+  bytes_push b ",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"COLOR_0\":2},\"material\":0}]}],"
+  bytes_push b "\"materials\":[{\"doubleSided\":true,\"pbrMetallicRoughness\":{\"metallicFactor\":0,\"roughnessFactor\":0.7}}],"
+  bytes_push b "\"buffers\":[{\"byteLength\":"
+  bytes_push_i64 b size
+  bytes_push b "}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":"
+  bytes_push_i64 b size
+  bytes_push b ",\"byteStride\":"
+  bytes_push_i64 b GLB_STRIDE
+  bytes_push b ",\"target\":34962}],\"accessors\":["
+  bytes_push b "{\"bufferView\":0,\"componentType\":5126,\"type\":\"VEC3\",\"count\":"
+  bytes_push_i64 b count
+  bytes_push b ",\"min\":"
+  _glb_bounds b x0 y0 z0
+  bytes_push b ",\"max\":"
+  _glb_bounds b x1 y1 z1
+  bytes_push b "},{\"bufferView\":0,\"byteOffset\":12,\"componentType\":5126,\"type\":\"VEC3\",\"count\":"
+  bytes_push_i64 b count
+  bytes_push b "},{\"bufferView\":0,\"byteOffset\":24,\"componentType\":5123,\"normalized\":true,\"type\":\"VEC4\",\"count\":"
+  bytes_push_i64 b count
+  bytes_push b "}]}"
+  while b.len & 3
+    bytes_push_u8 b 32
+  end
+  return b
+
+fn _glb_face (out:bytes, m:Mesh, face) effects(alloc,trap)
+  i = 3*face
+  a = 3*m.indices[i]
+  b = 3*m.indices[i+1]
+  c = 3*m.indices[i+2]
+  p = m.xyz
+  ux = p[b]-p[a]
+  uy = p[b+1]-p[a+1]
+  uz = p[b+2]-p[a+2]
+  vx = p[c]-p[a]
+  vy = p[c+1]-p[a+1]
+  vz = p[c+2]-p[a+2]
+  // Compute the exact cross product before conversion. Squaring its
+  // components can exceed i64, so normalize in floating point.
+  nx = f64_from_i64 (uy*vz-uz*vy)
+  ny = f64_from_i64 (uz*vx-ux*vz)
+  nz = f64_from_i64 (ux*vy-uy*vx)
+  inv = 1.0 / (sqrt (nx*nx+ny*ny+nz*nz))
+  x = f32_bits (f32_from_f64 (nx*inv))
+  y = f32_bits (f32_from_f64 (ny*inv))
+  z = f32_bits (f32_from_f64 (nz*inv))
+  rgb = m.colors[face]
+  rg = _GLB_LINEAR[rgb>>16] | (_GLB_LINEAR[(rgb>>8)&255] << 16)
+  ba = _GLB_LINEAR[rgb&255] | 0xffff0000
+  for j in 0..3
+    at = 3*m.indices[i+j]
+    _glb_word out (f32_bits (f32_from_i64 p[at]))
+    _glb_word out (f32_bits (f32_from_i64 p[at+1]))
+    _glb_word out (f32_bits (f32_from_i64 p[at+2]))
+    _glb_word out x
+    _glb_word out y
+    _glb_word out z
+    _glb_word out rg
+    _glb_word out ba
+  end
+end
+
+// Return an owned, self-contained binary glTF 2.0 file. Preserve XYZ
+// and outward winding. No allocation proportional to unvalidated counts.
+fn mesh_glb (m:Mesh, name:str) -> bytes effects(alloc,trap)
+  if m == 0 || name == 0 || !name.len || name.len > 63; return 0; end
+  for i in 0..name.len
+    if name[i] < 32 || name[i] > 126; return 0; end
+  end
+  if m.vertices < 3 || m.vertices > m.vertex_capacity || m.vertex_capacity > MESH_VERTEX_LIMIT; return 0; end
+  if m.faces < 1 || m.faces > m.face_capacity || m.face_capacity > MESH_FACE_LIMIT; return 0; end
+  if m.xyz == 0 || m.indices == 0 || m.colors == 0; return 0; end
+  for i in 0..(3*m.vertices)
+    n = m.xyz[i]
+    if n < -MESH_COORD_LIMIT || n > MESH_COORD_LIMIT; return 0; end
+  end
+  for i in 0..m.faces
+    k = 3*i
+    if !(mesh_triangle_valid m m.indices[k] m.indices[k+1] m.indices[k+2]); return 0; end
+    if m.colors[i] < 0 || m.colors[i] > 0xffffff; return 0; end
+  end
+  json = _glb_json m name
+  binary = m.faces*3*GLB_STRIDE
+  length = 12+8+json.len+8+binary
+  out = bytes_new length
+  _glb_word out 0x46546c67
+  _glb_word out 2
+  _glb_word out length
+  _glb_word out json.len
+  _glb_word out 0x4e4f534a
+  bytes_push out (bytes_as_ptr json) json.len
+  bytes_free json
+  _glb_word out binary
+  _glb_word out 0x004e4942
+  for i in 0..m.faces
+    _glb_face out m i
+  end
+  return out
+
+fn _glb_read (blob:bytes, at) effects(read)
+  return blob[at] | (blob[at+1]<<8) | (blob[at+2]<<16) | (blob[at+3]<<24)
+
+test glb_headers_bounds_and_name
+  m = mesh_create 4 1
+  mesh_vertex m (-2) 0 1
+  mesh_vertex m 1 0 1
+  mesh_vertex m 1 4 1
+  mesh_vertex m 30 30 30
+  mesh_face m 0 1 2 0xff8000 7
+  blob = mesh_glb m "Lens \"A\"\\1"
+  assert_ne blob 0
+  assert_eq (_glb_read blob 0) 0x46546c67
+  assert_eq (_glb_read blob 4) 2
+  assert_eq (_glb_read blob 8) blob.len
+  json = _glb_read blob 12
+  assert_eq (json&3) 0
+  assert_eq (_glb_read blob 16) 0x4e4f534a
+  assert (mem_find blob "\"min\":[-2,0,1],\"max\":[1,4,1]") > 0
+  assert (mem_find blob "\"name\":\"Lens \\\"A\\\"\\\\1\"") > 0
+  assert_eq (_glb_read blob (20+json)) 96
+  assert_eq (_glb_read blob (24+json)) 0x004e4942
+  assert_eq blob.len (28+json+96)
+  assert_eq (_glb_read blob (28+json)) 0xc0000000
+  assert_eq (_glb_read blob (28+json+32)) 0x3f800000
+  assert_eq (_glb_read blob (28+json+64+4)) 0x40800000
+  bytes_free blob
+end
+
+test glb_shared_corners_keep_face_normals_and_colors
+  m = mesh_create 3 2
+  mesh_vertex m 0 0 0
+  mesh_vertex m MESH_COORD_LIMIT 0 0
+  mesh_vertex m 0 MESH_COORD_LIMIT 0
+  mesh_face m 0 1 2 0xff8000 7
+  mesh_face m 0 2 1 0x0000ff 8
+  blob = mesh_glb m "Panel"
+  assert_ne blob 0
+  start = 28+(_glb_read blob 12)
+  for i in 0..3
+    at = start+i*32
+    assert_eq (_glb_read blob (at+12)) 0
+    assert_eq (_glb_read blob (at+16)) 0
+    assert_eq (_glb_read blob (at+20)) 0x3f800000
+    assert_eq (_glb_read blob (at+24)) 0x3742ffff
+    assert_eq (_glb_read blob (at+28)) 0xffff0000
+    at += 96
+    assert_eq (_glb_read blob (at+20)) 0xbf800000
+    assert_eq (_glb_read blob (at+24)) 0
+    assert_eq (_glb_read blob (at+28)) 0xffffffff
+  end
+  bytes_free blob
+end
+
+test glb_bad_counts_indices_and_coordinates
+  m = mesh_create 3 1
+  assert_eq (mesh_glb m "Empty") 0
+  mesh_vertex m 0 0 0
+  mesh_vertex m 9 0 0
+  mesh_vertex m 2 3 0
+  mesh_face m 0 1 2 0x13579b 0
+  assert_eq (mesh_glb m "") 0
+  assert_eq (mesh_glb m "Control\n") 0
+  assert_eq (mesh_glb m "0123456789012345678901234567890123456789012345678901234567890123") 0
+  m.faces = 2
+  assert_eq (mesh_glb m "Bad") 0
+  m.faces = 1
+  m.vertices = MESH_VERTEX_LIMIT+1
+  assert_eq (mesh_glb m "Bad") 0
+  m.vertices = 3
+  m.indices[0] = -1
+  assert_eq (mesh_glb m "Bad") 0
+  m.indices[0] = 3
+  assert_eq (mesh_glb m "Bad") 0
+  m.indices[0] = 1
+  assert_eq (mesh_glb m "Degenerate") 0
+  m.indices[0] = 0
+  m.xyz[4] = MESH_COORD_LIMIT+1
+  assert_eq (mesh_glb m "Bad") 0
+  m.xyz[4] = 0
+  m.colors[0] = 0x1000000
+  assert_eq (mesh_glb m "Bad") 0
+end
