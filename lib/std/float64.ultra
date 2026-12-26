@@ -469,6 +469,17 @@ fn f64_cos (x) -> i64 effects(pure)
   end
   return f64_bits (_f64_sin_shifted (f64_from_bits size) 1)
 
+// Keep source compatibility for callers of the earlier single-argument
+// kernels. Public paths also handle unreduced and non-finite inputs.
+fn f64_sin_core (r) -> i64 effects(pure)
+  return f64_sin r
+
+fn f64_cos_core (r) -> i64 effects(pure)
+  return f64_cos r
+
+fn f64_sincos (x, want_cos) -> i64 effects(pure)
+  return if want_cos then f64_cos x else f64_sin x end
+
 // atan(t) for t >= 0.
 fn f64_atan_pos (t) -> i64 effects(pure)
   one = 0x3FF0000000000000
@@ -1287,17 +1298,6 @@ test f64_transcendentals
   assert_eq (f64_cmp diff eps) -1
 end
 
-// Keep source compatibility for callers of the earlier single-argument
-// kernels. Public paths also handle unreduced and non-finite inputs.
-fn f64_sin_core (r) -> i64 effects(pure)
-  return f64_sin r
-
-fn f64_cos_core (r) -> i64 effects(pure)
-  return f64_cos r
-
-fn f64_sincos (x, want_cos) -> i64 effects(pure)
-  return if want_cos then f64_cos x else f64_sin x end
-
 test f64_compatibility_entry_points
   x = 0xbfe0000000000000
   assert_eq (f64_sin_core x) (f64_sin x)
@@ -1305,6 +1305,11 @@ test f64_compatibility_entry_points
   assert_eq (f64_sincos x 0) (f64_sin x)
   assert_eq (f64_sincos x (-1)) (f64_cos x)
   assert_eq (f64_sincos 0x8000000000000000 0) 0x8000000000000000
+  assert_eq (f64_sincos 0x8000000000000000 1) 0x3FF0000000000000
+  assert_eq (f64_sincos 1 0) 1
+  assert_eq (f64_sincos 0x7FF0000000000000 0) 0x7FF8000000000000
+  assert_eq (f64_sincos 0xFFF0000000000000 1) 0x7FF8000000000000
+  assert_eq (f64_sincos 0xFFF8000000000001 0) 0x7FF8000000000000
 end
 
 // Is the f64 at most one step away from the correctly rounded value?
@@ -1312,50 +1317,39 @@ fn _f64_near (got, want) -> i64 effects(pure)
   d = got - want
   return d >= -1 && d <= 1
 
+// Compare the primary functions with the high precision references, then
+// require every older entry point to match the primary result bit for bit.
+fn _f64_trig_matches (x, want_sin, want_cos) effects(pure)
+  s = f64_sin x
+  c = f64_cos x
+  if !(_f64_near s want_sin) || !(_f64_near c want_cos); return 0; end
+  if (f64_sin_core x) != s || (f64_cos_core x) != c; return 0; end
+  return (f64_sincos x 0) == s && (f64_sincos x 1) == c
+
 test f64_sin_cos_against_exact_values
   // x, sin(x) and cos(x), rounded from 2200-bit arithmetic: near multiples of pi/2, at the
   // border between the two reductions, and up to the largest f64.
-  assert (_f64_near (f64_sin 0x3FE0000000000000) 0x3FDEAEE8744B05F0)
-  assert (_f64_near (f64_cos 0x3FE0000000000000) 0x3FEC1528065B7D50)
-  assert (_f64_near (f64_sin 0x3FF0000000000000) 0x3FEAED548F090CEE)
-  assert (_f64_near (f64_cos 0x3FF0000000000000) 0x3FE14A280FB5068C)
-  assert (_f64_near (f64_sin 0xC004000000000000) 0xBFE326AF0DCFCAB1)
-  assert (_f64_near (f64_cos 0xC004000000000000) 0xBFE9A2F7EF858B7D)
-  assert (_f64_near (f64_sin 0x3FF921FB54442D18) 0x3FF0000000000000)
-  assert (_f64_near (f64_cos 0x3FF921FB54442D18) 0x3C91A62633145C07)
-  assert (_f64_near (f64_sin 0x400921FB54442D18) 0x3CA1A62633145C07)
-  assert (_f64_near (f64_cos 0x400921FB54442D18) 0xBFF0000000000000)
-  assert (_f64_near (f64_sin 0xC012D97C7F3321D2) 0x3FF0000000000000)
-  assert (_f64_near (f64_cos 0xC012D97C7F3321D2) 0xBCAA79394C9E8A0A)
-  assert (_f64_near (f64_sin 0x4059000000000000) 0xBFE03425B78C4DB8)
-  assert (_f64_near (f64_cos 0x4059000000000000) 0x3FEB981DBF665FDF)
-  assert (_f64_near (f64_sin 0x40F3DF51848A0414) 0xBFF0000000000000)
-  assert (_f64_near (f64_cos 0x40F3DF51848A0414) 0xBD2B3D4B22B50FF2)
-  assert (_f64_near (f64_sin 0x412FFFFF00000000) 0xBFC4CB305757FA66)
-  assert (_f64_near (f64_cos 0x412FFFFF00000000) 0x3FEF932EC65B1D71)
-  assert (_f64_near (f64_sin 0x4130000000000000) 0x3FD526CCB2FC8656)
-  assert (_f64_near (f64_cos 0x4130000000000000) 0x3FEE33ADA92FE2AE)
-  assert (_f64_near (f64_sin 0xC1CDCD6500000000) 0xBFE1778CAE83C69B)
-  assert (_f64_near (f64_cos 0xC1CDCD6500000000) 0x3FEACFF8C7364234)
-  assert (_f64_near (f64_sin 0x430C6BF526340000) 0x3FEB76F88136CEBA)
-  assert (_f64_near (f64_cos 0x430C6BF526340000) 0xBFE06C154609D33F)
-  assert (_f64_near (f64_sin 0x4480F0CF064DD592) 0xBFEB453AB76BF397)
-  assert (_f64_near (f64_cos 0x4480F0CF064DD592) 0x3FE0BE2CEF01C8F4)
-  assert (_f64_near (f64_sin 0x7506AC5B262CA1FF) 0x3FF0000000000000)
-  assert (_f64_near (f64_cos 0x7506AC5B262CA1FF) 0xBC214AE72E6BA22F)
-  assert (_f64_near (f64_sin 0xFFEFFFFFFFFFFFFF) 0xBF7452FC98B34E97)
-  assert (_f64_near (f64_cos 0xFFEFFFFFFFFFFFFF) 0xBFEFFFE62ECFAB75)
+  assert _f64_trig_matches 0x3FE0000000000000 0x3FDEAEE8744B05F0 0x3FEC1528065B7D50
+  assert _f64_trig_matches 0x3FF0000000000000 0x3FEAED548F090CEE 0x3FE14A280FB5068C
+  assert _f64_trig_matches 0xC004000000000000 0xBFE326AF0DCFCAB1 0xBFE9A2F7EF858B7D
+  assert _f64_trig_matches 0x3FF921FB54442D18 0x3FF0000000000000 0x3C91A62633145C07
+  assert _f64_trig_matches 0x400921FB54442D18 0x3CA1A62633145C07 0xBFF0000000000000
+  assert _f64_trig_matches 0xC012D97C7F3321D2 0x3FF0000000000000 0xBCAA79394C9E8A0A
+  assert _f64_trig_matches 0x4059000000000000 0xBFE03425B78C4DB8 0x3FEB981DBF665FDF
+  assert _f64_trig_matches 0x40F3DF51848A0414 0xBFF0000000000000 0xBD2B3D4B22B50FF2
+  assert _f64_trig_matches 0x412FFFFF00000000 0xBFC4CB305757FA66 0x3FEF932EC65B1D71
+  assert _f64_trig_matches 0x4130000000000000 0x3FD526CCB2FC8656 0x3FEE33ADA92FE2AE
+  assert _f64_trig_matches 0xC1CDCD6500000000 0xBFE1778CAE83C69B 0x3FEACFF8C7364234
+  assert _f64_trig_matches 0x430C6BF526340000 0x3FEB76F88136CEBA 0xBFE06C154609D33F
+  assert _f64_trig_matches 0x4480F0CF064DD592 0xBFEB453AB76BF397 0x3FE0BE2CEF01C8F4
+  assert _f64_trig_matches 0x7506AC5B262CA1FF 0x3FF0000000000000 0xBC214AE72E6BA22F
+  assert _f64_trig_matches 0xFFEFFFFFFFFFFFFF 0xBF7452FC98B34E97 0xBFEFFFE62ECFAB75
   // Where the reduction by parts takes one, two and three steps, and the f64 nearest to a multiple of pi/2.
-  assert (_f64_near (f64_sin 0x412FFFFF578B8D51) 0x3F800002BEBDF974)
-  assert (_f64_near (f64_cos 0x412FFFFF578B8D51) 0x3FEFFFBFFFAA0962)
-  assert (_f64_near (f64_sin 0x412FFFFF578B869B) 0x3F7FFFCFCDE752C4)
-  assert (_f64_near (f64_cos 0x412FFFFF578B869B) 0x3FEFFFC00080C8D3)
-  assert (_f64_near (f64_sin 0x412FF953DEE8DD1F) 0x3FE6A09E66804AE8)
-  assert (_f64_near (f64_cos 0x412FF953DEE8DD1F) 0x3FE6A09E667E2CB1)
-  assert (_f64_near (f64_sin 0x41139C6FD67805A7) 0xBFF0000000000000)
-  assert (_f64_near (f64_cos 0x41139C6FD67805A7) 0xBC8988EFE18FF83F)
-  assert (_f64_near (f64_sin 0x7506AC5B262CA1FF) 0x3FF0000000000000)
-  assert (_f64_near (f64_cos 0x7506AC5B262CA1FF) 0xBC214AE72E6BA22F)
+  assert _f64_trig_matches 0x412FFFFF578B8D51 0x3F800002BEBDF974 0x3FEFFFBFFFAA0962
+  assert _f64_trig_matches 0x412FFFFF578B869B 0x3F7FFFCFCDE752C4 0x3FEFFFC00080C8D3
+  assert _f64_trig_matches 0x412FF953DEE8DD1F 0x3FE6A09E66804AE8 0x3FE6A09E667E2CB1
+  assert _f64_trig_matches 0x41139C6FD67805A7 0xBFF0000000000000 0xBC8988EFE18FF83F
+  assert _f64_trig_matches 0x7506AC5B262CA1FF 0x3FF0000000000000 0xBC214AE72E6BA22F
 end
 
 test f64_sin_cos_special_values
