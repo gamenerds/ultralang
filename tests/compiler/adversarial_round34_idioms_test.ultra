@@ -234,3 +234,37 @@ test r34_round15_idiom_liveness_alias_freshness_and_xmm_soundness
   // Round 14 live branch operand (360 = 2^3 * 3^2 * 5 -> loop finds 2 factors <= sqrt(n), n=5 left)
   assert_eq (_r34_factors_live_vp 360) 201
 end
+
+fn _r34_factors (vn) -> i64 effects(trap)
+  vv = 0
+  vp = 2
+  while vp * vp <= vn
+    if vn % vp == 0
+      vv += 1
+      while vn % vp == 0; vn /= vp; end
+    end
+    vp += 1
+  end
+  return vv * 1000000 + vn
+end
+
+// The same loop, but it starts at a parameter, so it is compiled as written.
+fn _r34_factors_as_written (vn, vp) -> i64 effects(trap)
+  vv = 0
+  while vp * vp <= vn
+    if vn % vp == 0
+      vv += 1
+      while vn % vp == 0; vn /= vp; end
+    end
+    vp += 1
+  end
+  return vv * 1000000 + vn
+end
+
+// 12 / 2 / 2 leaves 3, and 3 * 3 <= 3 is false: the loop ends with the 3 still in `vn` (#132).
+test r34_trial_division_leaves_a_last_factor_of_three
+  assert_eq (_r34_factors 12) 1000003
+  assert_eq (_r34_factors 9) 1000001
+  assert_eq (_r34_factors 63) 1000007
+  for n in 0..5000; assert_eq (_r34_factors n) (_r34_factors_as_written n 2); end
+end

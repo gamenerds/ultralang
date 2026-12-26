@@ -17403,7 +17403,9 @@ fn __nx_emit_fn (u:UltraEnv, nx:__UX64, fid) effects(read,write,alloc,trap)
           x64_shr_cl code (X64_RSI)
           x64_patch_rel32 code j_tf_odd code.len
 
-          // Factor 3 via 32-bit `div r8d` (r8 = 3)
+          // Factor 3 via 32-bit `div r8d` (r8 = 3), only while 3 * 3 <= vn: a last 3 stays in vn like any other prime
+          x64_cmp_ri32 code (X64_RSI) 9
+          j_tf_lt9 = x64_jcc_rel32 code (X64_CC_L) 0
           x64_mov_ri32 code (X64_R8) 3
           x64_mov_rr code (X64_RAX) (X64_RSI)
           bytes_push_u8 code 0x31; bytes_push_u8 code 0xD2 // xor edx, edx
@@ -17423,6 +17425,7 @@ fn __nx_emit_fn (u:UltraEnv, nx:__UX64, fid) effects(read,write,alloc,trap)
           x64_patch_rel32 code j_tf_b3 tf_lp3
           x64_patch_rel32 code j_tf_d3 code.len
           x64_patch_rel32 code j_tf_n3 code.len
+          x64_patch_rel32 code j_tf_lt9 code.len
 
           // 2-3 wheel: test p = 5, 7, 11, 13, 17, 19, ... (`p` and `p + 2`, then `p += 6`)
           x64_mov_ri32 code (X64_R8) 5

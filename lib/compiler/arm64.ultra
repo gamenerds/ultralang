@@ -17620,7 +17620,10 @@ fn __na_emit_fn (u:UltraEnv, na:__UNative, fid) effects(read,write,alloc,trap)
             arm64_lsr code 9 9 0       // vn >>= ctz(vn)
             arm64_patch_b_cond code j_tf_odd 1 code.len
 
-            // Factor 3 via udiv + msub
+            // Factor 3 via udiv + msub, only while 3 * 3 <= vn: a last 3 stays in vn like any other prime
+            arm64_cmp_imm code 9 9
+            j_tf_lt9 = code.len
+            arm64_b_cond code 11 0 // b.lt wheel
             arm64_movz code 11 3 0
             arm64_udiv code 12 9 11
             arm64_msub code 0 12 11 9
@@ -17637,6 +17640,7 @@ fn __na_emit_fn (u:UltraEnv, na:__UNative, fid) effects(read,write,alloc,trap)
             arm64_b code (tf_lp3 - code.len)
             arm64_patch_cbnz code j_tf_d3 0 code.len
             arm64_patch_cbnz code j_tf_n3 0 code.len
+            arm64_patch_b_cond code j_tf_lt9 11 code.len
 
             // 2-3 wheel: p = 5, 7, 11, 13, ... (`p` and `p + 2`, then `p += 6`)
             arm64_movz code 11 5 0
