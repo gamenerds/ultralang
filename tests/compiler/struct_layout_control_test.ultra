@@ -95,9 +95,9 @@ test struct_layout_align_size_and_zero_tail
     assert_eq db[i] 0
   end
   // Nested aligned struct C inside outer struct C.
-  assert_eq (sizeof AlignedOuter) 96
-  assert_eq (alignof AlignedOuter) 32
-  assert_eq (offsetof AlignedOuter inner) 32
+  assert_eq (size_of AlignedOuter) 96
+  assert_eq (align_of AlignedOuter) 32
+  assert_eq (offset_of AlignedOuter inner) 32
   // Linear + align + size composition.
   p = alloc LinearPacket
   p.seq = 900

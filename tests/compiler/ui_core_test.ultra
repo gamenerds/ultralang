@@ -108,14 +108,14 @@ fn build_demo_scene (hr: UiHarness, counter: i64, sidebar_rev: i64, out_clicked:
 end
 
 test ui_abi_structs_and_geometry
-  assert (sizeof UiQuadInst)   == 80 && (alignof UiQuadInst)   == 16
-  assert (sizeof UiGlyphInst)  == 32 && (alignof UiGlyphInst)  == 8
-  assert (sizeof UiStrokeInst) == 64 && (alignof UiStrokeInst) == 16
-  assert (sizeof UiTriInst)    == 64 && (alignof UiTriInst)    == 16
-  assert (sizeof UiImageInst)  == 64 && (alignof UiImageInst)  == 16
-  assert (sizeof UiTextRun)    == 64 && (alignof UiTextRun)    == 16
-  assert (sizeof UiIconRun)    == 48 && (alignof UiIconRun)    == 16
-  assert (sizeof UiClipRect)   == 32 && (alignof UiClipRect)   == 16
+  assert (size_of UiQuadInst)   == 80 && (align_of UiQuadInst)   == 16
+  assert (size_of UiGlyphInst)  == 32 && (align_of UiGlyphInst)  == 8
+  assert (size_of UiStrokeInst) == 64 && (align_of UiStrokeInst) == 16
+  assert (size_of UiTriInst)    == 64 && (align_of UiTriInst)    == 16
+  assert (size_of UiImageInst)  == 64 && (align_of UiImageInst)  == 16
+  assert (size_of UiTextRun)    == 64 && (align_of UiTextRun)    == 16
+  assert (size_of UiIconRun)    == 48 && (align_of UiIconRun)    == 16
+  assert (size_of UiClipRect)   == 32 && (align_of UiClipRect)   == 16
 
   // Geometry helpers: inset, intersect, split_left/top, snapped_edge, mix_srgb
   r = ui_rect_new (ui_pt 10) (ui_pt 20) (ui_pt 100) (ui_pt 80)

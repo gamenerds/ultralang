@@ -201,6 +201,12 @@ test removed_lengths_and_counting_loops_name_the_form
   assert_eq (_sd_hint u "v = vec_new; for i in 0..v.len; a += i; end") "accepted"
 end
 
+test words_with_two_spellings_name_the_one_that_stays
+  u:UltraEnv = ultra_new
+  assert_eq (_sd_hint u "x = sizeof a") "size_of"
+  assert_eq (_sd_hint u "x = 1 + alignof(a)") "align_of"
+end
+
 test removed_words_in_the_model_checker
   src = "state S\nreg a 0..5 0\ninv i expr and a 1\n"
   ch:UltraChecker = checker_parse src.ptr src.len

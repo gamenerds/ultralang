@@ -4073,9 +4073,7 @@ fn __u_take_type (c:__UComp, end_pos) effects(read,write,alloc,trap)
 
 // 1, 2 or 3 when token `pos` is `size_of`, `align_of` or `offset_of`.
 fn __u_layout_word (c:__UComp, pos) effects(read)
-  if (__u_tok_eq c pos "size_of" 7) != 0 || (__u_tok_eq c pos "sizeof" 6) != 0; return 1; end
-  if (__u_tok_eq c pos "align_of" 8) != 0 || (__u_tok_eq c pos "alignof" 7) != 0; return 2; end
-  return if (__u_tok_eq c pos "offset_of" 9) != 0 || (__u_tok_eq c pos "offsetof" 8) != 0 then 3 else 0 end
+  return if (__u_tok_eq c pos "size_of" 7) != 0 then 1 elif (__u_tok_eq c pos "align_of" 8) != 0 then 2 elif (__u_tok_eq c pos "offset_of" 9) != 0 then 3 else 0 end
 
 // The value of `size_of T`, `align_of T` or `offset_of(S, field)` at token `pos`; c.tpos ends up behind it.
 fn __u_layout_query (c:__UComp, pos, end_pos) effects(read,write,alloc,trap)

@@ -1,7 +1,7 @@
 // Comprehensive Native `f32` (IEEE-754 binary32) End-to-End Test Suite
 // Covers:
 //   1. `f32` literals (`0.0f32`, `-0.0f32`, `1f32`, `1.5e-3f32`, subnormals, overflow, 0-ULP ties)
-//   2. Layout: `sizeof(f32)==4`, `alignof(f32)==4`, struct/C-struct/fixed-array/array/compact Vec<f32>
+//   2. Layout: `size_of(f32)==4`, `align_of(f32)==4`, struct/C-struct/fixed-array/array/compact Vec<f32>
 //   3. Exact IEEE-754 arithmetic, sqrt, abs, neg, NaN/inf/signed-zero, comparisons, explicit casts
 //   4. Exhaustive 16x16 = 256-pair 0-ULP bit-exact parity vs pure-i64 `soft_f32_*` & `std/float32`
 //   5. Negative compile errors (no implicit f32<->f64 or f32<->i64 mixing)
@@ -10,8 +10,8 @@
 use std/float32 as sf32
 use compiler
 
-const CT_SIZEOF_F32 = sizeof(f32)
-const CT_ALIGNOF_F32 = alignof(f32)
+const CT_SIZEOF_F32 = size_of(f32)
+const CT_ALIGNOF_F32 = align_of(f32)
 
 struct Vec3f
   x: f32
@@ -173,23 +173,23 @@ test f32_layout_struct_array_and_compact_vec
   // Primitive size/align at both compile-time and runtime
   assert_eq CT_SIZEOF_F32 4
   assert_eq CT_ALIGNOF_F32 4
-  assert_eq (sizeof f32) 4
-  assert_eq (alignof f32) 4
-  assert_eq (sizeof f64) 8
-  assert_eq (alignof f64) 8
+  assert_eq (size_of f32) 4
+  assert_eq (align_of f32) 4
+  assert_eq (size_of f64) 8
+  assert_eq (align_of f64) 8
   // Struct layouts with 4-byte f32 fields
-  assert_eq (sizeof Vec3f) 12
-  assert_eq (alignof Vec3f) 4
-  assert_eq (offsetof Vec3f x) 0
-  assert_eq (offsetof Vec3f y) 4
-  assert_eq (offsetof Vec3f z) 8
-  assert_eq (sizeof MixedF32) 16
-  assert_eq (alignof MixedF32) 8
-  assert_eq (offsetof MixedF32 a) 0
-  assert_eq (offsetof MixedF32 b) 4
-  assert_eq (offsetof MixedF32 c) 8
-  assert_eq (sizeof FixedF32) 16
-  assert_eq (alignof FixedF32) 4
+  assert_eq (size_of Vec3f) 12
+  assert_eq (align_of Vec3f) 4
+  assert_eq (offset_of Vec3f x) 0
+  assert_eq (offset_of Vec3f y) 4
+  assert_eq (offset_of Vec3f z) 8
+  assert_eq (size_of MixedF32) 16
+  assert_eq (align_of MixedF32) 8
+  assert_eq (offset_of MixedF32 a) 0
+  assert_eq (offset_of MixedF32 b) 4
+  assert_eq (offset_of MixedF32 c) 8
+  assert_eq (size_of FixedF32) 16
+  assert_eq (align_of FixedF32) 4
 
   // Struct f32 field read/write & compound ops + raw 4-byte storage check
   v1 = alloc Vec3f

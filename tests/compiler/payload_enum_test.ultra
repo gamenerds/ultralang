@@ -303,10 +303,10 @@ test payload_enum_t5_fsm_nested_and_scalars
     Int8(_) => assert 0
     Float(fv) => assert_eq (i64_from_f64 (fv * 4.0)) 10
   end
-  // Runtime sizeof/alignof on payload & unit enums
-  assert_eq (sizeof JVal) 24
-  assert_eq (alignof JVal) 8
-  assert_eq (sizeof UnitColor) 8
+  // Runtime size_of/align_of on payload & unit enums
+  assert_eq (size_of JVal) 24
+  assert_eq (align_of JVal) 8
+  assert_eq (size_of UnitColor) 8
 end
 
 test payload_enum_print_layout_and_niche_hook

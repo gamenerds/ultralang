@@ -95,8 +95,8 @@ test microgpt_shapes_and_layout
   assert_eq MG_BLOCK_SIZE 16
   l = mg_layout_new 27
   assert_eq l.total 4192
-  assert_eq (sizeof MgRng) 8
-  assert_eq (sizeof MgLayout) 40
+  assert_eq (size_of MgRng) 8
+  assert_eq (size_of MgLayout) 40
 end
 
 test microgpt_xorshift64_and_shuffle

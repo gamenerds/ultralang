@@ -292,13 +292,13 @@ test int_widths_params_returns_structs_and_arrays
   assert_eq (_iw_ret_match 1 0 (-1)) 65535
   assert_eq (_iw_ret_implicit 255) 0
 
-  // Default struct: natural-width layout (a@0, b@1, c@2, d@4, e@8, f@12 -> sizeof=16).
-  assert_eq (sizeof DefaultWidths) 16
-  assert_eq (offsetof DefaultWidths b) 1
-  assert_eq (offsetof DefaultWidths c) 2
-  assert_eq (offsetof DefaultWidths d) 4
-  assert_eq (offsetof DefaultWidths e) 8
-  assert_eq (offsetof DefaultWidths f) 12
+  // Default struct: natural-width layout (a@0, b@1, c@2, d@4, e@8, f@12 -> size_of=16).
+  assert_eq (size_of DefaultWidths) 16
+  assert_eq (offset_of DefaultWidths b) 1
+  assert_eq (offset_of DefaultWidths c) 2
+  assert_eq (offset_of DefaultWidths d) 4
+  assert_eq (offset_of DefaultWidths e) 8
+  assert_eq (offset_of DefaultWidths f) 12
   ds = alloc DefaultWidths
   ds.a = v300
   ds.b = v200
@@ -318,7 +318,7 @@ test int_widths_params_returns_structs_and_arrays
   assert_eq ds.b 100
 
   // `struct C packed`: exact byte layout + narrow value semantics + inline arrays.
-  assert_eq (sizeof PackedWidths) (1 + 1 + 2 + 2 + 4 + 4 + 2 + 4 + 8)
+  assert_eq (size_of PackedWidths) (1 + 1 + 2 + 2 + 4 + 4 + 2 + 4 + 8)
   ps = alloc PackedWidths
   ps.a = v300
   ps.b = v200

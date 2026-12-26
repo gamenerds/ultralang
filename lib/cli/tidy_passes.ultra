@@ -422,7 +422,7 @@ fn _td_line_block_delta (p, code_len, out_flags:i64[]) -> i64 effects(read,write
         end
         if (str_eq wp wl "if" 2) != 0 || (str_eq wp wl "match" 5) != 0 || (str_eq wp wl "pmatch" 6) != 0 || (str_eq wp wl "pmatch_env" 10) != 0
           delta += 1
-        elif (str_eq wp wl "while" 5) != 0 || (str_eq wp wl "for" 3) != 0 || (str_eq wp wl "for_range" 9) != 0 || (str_eq wp wl "for_lines" 9) != 0 || (str_eq wp wl "for_split" 9) != 0 || (str_eq wp wl "for_runs" 8) != 0 || (str_eq wp wl "for_tbl" 7) != 0
+        elif (str_eq wp wl "while" 5) != 0 || (str_eq wp wl "for" 3) != 0 || (str_eq wp wl "for_lines" 9) != 0
           delta += 1
           out_flags[0] = out_flags[0] | 1
         elif (str_eq wp wl "defer" 5) != 0 || (str_eq wp wl "errdefer" 8) != 0
@@ -1030,7 +1030,7 @@ end
 
 fn _td_is_known_pure_builtin (wp, wl) -> i64 effects(read)
   if (str_eq wp wl "const_len" 9) != 0 || (str_eq wp wl "str_len" 7) != 0; return 1; end
-  if (str_eq wp wl "size_of" 7) != 0 || (str_eq wp wl "sizeof" 6) != 0 || (str_eq wp wl "align_of" 8) != 0 || (str_eq wp wl "alignof" 7) != 0 || (str_eq wp wl "offset_of" 9) != 0 || (str_eq wp wl "offsetof" 8) != 0; return 1; end
+  if (str_eq wp wl "size_of" 7) != 0 || (str_eq wp wl "align_of" 8) != 0 || (str_eq wp wl "offset_of" 9) != 0; return 1; end
   if (str_eq wp wl "min" 3) != 0 || (str_eq wp wl "max" 3) != 0 || (str_eq wp wl "abs" 3) != 0 || (str_eq wp wl "str_eq" 6) != 0 || (str_eq wp wl "mem_eq" 6) != 0 || (str_eq wp wl "bytes_ptr" 9) != 0 || (str_eq wp wl "vec_ptr" 7) != 0; return 1; end
   return 0
 end

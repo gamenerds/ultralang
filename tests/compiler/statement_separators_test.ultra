@@ -160,7 +160,7 @@ test statement_separators_tx_and_decls_without_and_with_semi
   u:UltraEnv = ultra_new
 
   // Multi-line tx, test, struct, enum, const, effect without `;`
-  src_nl = "effect net\nconst K = 4\nstruct P (a:i64, b:i64)\nenum E\n  A\n  B\nend\nstate S\nreg n 0..100 0\ntx inc () effects(state)\n  n = n + 1\n  return n\nend\nfn f () -> i64 effects(net)\n  return K + E.B + sizeof P\nend\ntest t_nl\n  assert_eq (f) 21\nend\n"
+  src_nl = "effect net\nconst K = 4\nstruct P (a:i64, b:i64)\nenum E\n  A\n  B\nend\nstate S\nreg n 0..100 0\ntx inc () effects(state)\n  n = n + 1\n  return n\nend\nfn f () -> i64 effects(net)\n  return K + E.B + size_of P\nend\ntest t_nl\n  assert_eq (f) 21\nend\n"
   assert_eq (ultra_compile u src_nl src_nl.len) 1
   assert_eq (ultra_call0 u "inc" 3) 1
   assert_eq (ultra_call0 u "inc" 3) 2
@@ -168,7 +168,7 @@ test statement_separators_tx_and_decls_without_and_with_semi
 
   // Same declarations with harmless trailing `;`
   u2:UltraEnv = ultra_new
-  src_semi = "effect net;\nconst K = 4;\nstruct P (a:i64, b:i64);\nenum E;\n  A;\n  B;\nend;\nstate S;\nreg n 0..100 0;\ntx inc () effects(state);\n  n = n + 1;\n  return n;\nend;\nfn f () -> i64 effects(net);\n  return K + E.B + sizeof P;\nend;\ntest t_semi;\n  assert_eq (f) 21;\nend;\n"
+  src_semi = "effect net;\nconst K = 4;\nstruct P (a:i64, b:i64);\nenum E;\n  A;\n  B;\nend;\nstate S;\nreg n 0..100 0;\ntx inc () effects(state);\n  n = n + 1;\n  return n;\nend;\nfn f () -> i64 effects(net);\n  return K + E.B + size_of P;\nend;\ntest t_semi;\n  assert_eq (f) 21;\nend;\n"
   assert_eq (ultra_compile u2 src_semi src_semi.len) 1
   assert_eq (ultra_call0 u2 "inc" 3) 1
   assert_eq (ultra_call0 u2 "f" 1) 21

@@ -32,18 +32,18 @@ end
 
 test q5_struct_header_combinations_layout_and_linearity
   // Single-line C and C packed layouts
-  assert_eq (sizeof _Q5CInline) 8
-  assert_eq (offsetof _Q5CInline a) 0
-  assert_eq (offsetof _Q5CInline b) 4
+  assert_eq (size_of _Q5CInline) 8
+  assert_eq (offset_of _Q5CInline a) 0
+  assert_eq (offset_of _Q5CInline b) 4
   ci = alloc _Q5CInline
   ci.a = 0x5A
   ci.b = 0x12345678
   assert_eq (ptr_cast(u8, ci))[0] 0x5A
   assert_eq (ptr_cast(i32, ci))[1] 0x12345678
 
-  assert_eq (sizeof _Q5CPackedInline) 5
-  assert_eq (offsetof _Q5CPackedInline a) 0
-  assert_eq (offsetof _Q5CPackedInline b) 1
+  assert_eq (size_of _Q5CPackedInline) 5
+  assert_eq (offset_of _Q5CPackedInline a) 0
+  assert_eq (offset_of _Q5CPackedInline b) 1
   cp = alloc _Q5CPackedInline
   cp.a = 0x33
   cp.b = 0x01020304
@@ -51,15 +51,15 @@ test q5_struct_header_combinations_layout_and_linearity
   assert_eq (ptr_cast(i32, ptr_add (ptr_cast(u8, cp)) 1))[0] 0x01020304
 
   // Single-line struct(linear)
-  assert_eq (sizeof _Q5LinInline) 8
+  assert_eq (size_of _Q5LinInline) 8
   hl = alloc _Q5LinInline
   hl.fd = 9
   assert_eq (_q5_close_lin (consume hl)) 9
 
   // Multiline struct(linear) C
-  assert_eq (sizeof _Q5LinC) 8
-  assert_eq (offsetof _Q5LinC tag) 0
-  assert_eq (offsetof _Q5LinC val) 4
+  assert_eq (size_of _Q5LinC) 8
+  assert_eq (offset_of _Q5LinC tag) 0
+  assert_eq (offset_of _Q5LinC val) 4
   hc = alloc _Q5LinC
   hc.tag = 7
   hc.val = 100
@@ -68,9 +68,9 @@ test q5_struct_header_combinations_layout_and_linearity
   assert_eq (_q5_close_lin_c (consume hc)) 107
 
   // Single-line struct(linear) C packed
-  assert_eq (sizeof _Q5LinCPacked) 5
-  assert_eq (offsetof _Q5LinCPacked tag) 0
-  assert_eq (offsetof _Q5LinCPacked val) 1
+  assert_eq (size_of _Q5LinCPacked) 5
+  assert_eq (offset_of _Q5LinCPacked tag) 0
+  assert_eq (offset_of _Q5LinCPacked val) 1
   hcp = alloc _Q5LinCPacked
   hcp.tag = 5
   hcp.val = 200

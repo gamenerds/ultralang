@@ -32,10 +32,10 @@ struct C CLayout
   f: i64
 end
 
-const CLAYOUT_SZ = sizeof(CLayout)
-const CLAYOUT_OFF_B = offsetof(CLayout, b)
-const CLAYOUT_OFF_D = offsetof(CLayout, d)
-const CLAYOUT_OFF_F = offsetof(CLayout, f)
+const CLAYOUT_SZ = size_of(CLayout)
+const CLAYOUT_OFF_B = offset_of(CLayout, b)
+const CLAYOUT_OFF_D = offset_of(CLayout, d)
+const CLAYOUT_OFF_F = offset_of(CLayout, f)
 
 struct C packed InnerTag
   tag: [u8; 4]
@@ -54,7 +54,7 @@ struct C packed WireHdr
   slots: [i64; 2]
 end
 
-const WIRE_SZ = sizeof(WireHdr)
+const WIRE_SZ = size_of(WireHdr)
 
 fn make_item (lbl: bytes, v: i64, k: ItemKind) -> Item effects(alloc)
   it = alloc Item
@@ -151,25 +151,25 @@ test phase_c_typed_struct_fields_and_vec_map
 test phase_c_repr_c_alignment_and_const_sizeof_offsetof
   // Natural C alignment: a@0(u8), pad@1, b@2(u16), c@4(u8), pad@5..7, d@8(u32), e@12(i8), pad@13..15, f@16(i64) => total 24
   assert_eq(CLAYOUT_SZ, 24)
-  assert_eq(sizeof(CLayout), 24)
+  assert_eq(size_of(CLayout), 24)
   assert_eq(CLAYOUT_OFF_B, 2)
-  assert_eq(offsetof(CLayout, c), 4)
+  assert_eq(offset_of(CLayout, c), 4)
   assert_eq(CLAYOUT_OFF_D, 8)
-  assert_eq(offsetof(CLayout, e), 12)
+  assert_eq(offset_of(CLayout, e), 12)
   assert_eq(CLAYOUT_OFF_F, 16)
 
   // Packed WireHdr: 4 + 2 + 4 + 2 + 1 + 4 + 8 + (4+2) + (8*2) = 47
   assert_eq(WIRE_SZ, 47)
-  assert_eq(sizeof(WireHdr), 47)
-  assert_eq(offsetof(WireHdr, magic), 0)
-  assert_eq(offsetof(WireHdr, flags), 4)
-  assert_eq(offsetof(WireHdr, count), 6)
-  assert_eq(offsetof(WireHdr, delta), 10)
-  assert_eq(offsetof(WireHdr, bias), 12)
-  assert_eq(offsetof(WireHdr, signed32), 13)
-  assert_eq(offsetof(WireHdr, ts), 17)
-  assert_eq(offsetof(WireHdr, sub), 25)
-  assert_eq(offsetof(WireHdr, slots), 31)
+  assert_eq(size_of(WireHdr), 47)
+  assert_eq(offset_of(WireHdr, magic), 0)
+  assert_eq(offset_of(WireHdr, flags), 4)
+  assert_eq(offset_of(WireHdr, count), 6)
+  assert_eq(offset_of(WireHdr, delta), 10)
+  assert_eq(offset_of(WireHdr, bias), 12)
+  assert_eq(offset_of(WireHdr, signed32), 13)
+  assert_eq(offset_of(WireHdr, ts), 17)
+  assert_eq(offset_of(WireHdr, sub), 25)
+  assert_eq(offset_of(WireHdr, slots), 31)
 
 test phase_c_repr_c_overlay_read_write_all_widths
   raw = bytes_new(64)
@@ -289,8 +289,8 @@ test phase_c_negative_compile_errors
   s3 = "fn main () effects(io)\n  x = 5\n  return x.foo\nend\n"
   assert_eq(compile_err_contains(s3, "'x' is i64 and has no .foo"), 1)
 
-  // 4. Unknown field in offsetof
-  s4 = "struct C H\n  a: u8\nend\nfn main () effects(io)\n  return offsetof(H, nope)\nend\n"
+  // 4. Unknown field in offset_of
+  s4 = "struct C H\n  a: u8\nend\nfn main () effects(io)\n  return offset_of(H, nope)\nend\n"
   assert_eq(compile_err_contains(s4, "unknown field in offset_of"), 1)
 
   // 5. Direct assign to inline fixed array

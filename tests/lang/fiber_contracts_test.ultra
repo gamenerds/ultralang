@@ -5,7 +5,7 @@
 //   - Loops (while / for) with break, continue, if/elif/else across yield points
 //   - resume_val delivery into yielded fiber
 //   - Multi-fiber interleaved static dispatch & live local slot preservation
-//   - Compile-time rejection of illegal yield inside for_tbl
+//   - Compile-time rejection of an illegal yield
 
 use ../cli_harness
 

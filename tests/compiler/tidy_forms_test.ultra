@@ -56,6 +56,11 @@ test enum_paths_and_int_are_respelled
   assert_eq (_tw "fn f (a:int, b:ptr int) -> int effects(pure)") "fn f (a:i64, b:ptr i64) -> i64 effects(pure)"
 end
 
+test words_with_two_spellings_keep_one
+  assert_eq (_tw "  n = sizeof Header + sizeof(Tail)") "  n = size_of Header + size_of(Tail)"
+  assert_eq (_tw "const N = offsetof(S, a) + alignof S") "const N = offset_of(S, a) + align_of S"
+end
+
 test lengths_become_len
   assert_eq (_tw "  n = vec_len v") "  n = v.len"
   assert_eq (_tw "  n = (bytes_len b) - 1") "  n = b.len - 1"

@@ -617,6 +617,14 @@ fn _tf_emit (t:TidyForms, lo, hi, out:bytes) -> i64 effects(read,write,alloc)
         i += 1
         continue
       end
+      word_p = p + (vec_get t.s i); word_l = (vec_get t.e i) - (vec_get t.s i)
+      respelled = respelled_word word_p word_l
+      if (str_len respelled) != 0 && (map_has t.locals word_p word_l) == 0 && (map_has t.names word_p word_l) == 0
+        bytes_push out respelled (str_len respelled)
+        t.changes = t.changes + 1
+        i += 1
+        continue
+      end
     elif k == 5 && (_tf_is t i "(" 1) != 0
       m = _tf_close t i hi
       if m < hi
@@ -739,6 +747,7 @@ fn _tf_may_need (p:ptr u8, n) -> i64 effects(read)
     q = p + s
     if l == 3 && c == 'f' && (mem_eq q "for" 3) != 0 && (_tf_for_has_in p i n) == 0; return 1; end
     if l == 3 && c == 'i' && (mem_eq q "int" 3) != 0; return 1; end
+    if l >= 6 && l <= 8 && (str_len (respelled_word q l)) != 0; return 1; end
     if (l == 7 || l == 9) && (mem_eq (q + l - 4) "_len" 4) != 0; return 1; end
     if (l == 2 || l == 3) && (str_len (removed_word q l 0)) != 0; return 1; end
   end

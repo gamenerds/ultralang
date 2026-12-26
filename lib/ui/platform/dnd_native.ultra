@@ -31,12 +31,12 @@ struct WinDropFilesHdr
   fWide:  i32 // 1 = UTF-16LE, 0 = ANSI
 end
 
-comptime assert sizeof(WinDropFilesHdr) == 20
-comptime assert offsetof(WinDropFilesHdr, pFiles) == 0
-comptime assert offsetof(WinDropFilesHdr, pt_x)   == 4
-comptime assert offsetof(WinDropFilesHdr, pt_y)   == 8
-comptime assert offsetof(WinDropFilesHdr, fNC)    == 12
-comptime assert offsetof(WinDropFilesHdr, fWide)  == 16
+comptime assert size_of(WinDropFilesHdr) == 20
+comptime assert offset_of(WinDropFilesHdr, pFiles) == 0
+comptime assert offset_of(WinDropFilesHdr, pt_x)   == 4
+comptime assert offset_of(WinDropFilesHdr, pt_y)   == 8
+comptime assert offset_of(WinDropFilesHdr, fNC)    == 12
+comptime assert offset_of(WinDropFilesHdr, fWide)  == 16
 
 // Build a spec-compliant Win32 `DROPFILES` (`fWide = 1`) memory block from UTF-8 file paths.
 // Usable for headless unit tests and live Win32 `GlobalAlloc(GHND)` + `WM_DROPFILES` proofs.
