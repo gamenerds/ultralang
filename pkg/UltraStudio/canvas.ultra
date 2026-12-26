@@ -135,7 +135,7 @@ fn draw_camera (s:Workspace) effects(io,trap)
     yaw = s.yaw
     pitch = s.pitch
     zoom = s.distance
-    v.target_y = if s.mode == 2 then 20 else 100 end
+    v.target_y = s.aim
     v.grid = s.grid
     v.quality = if s.drag || s.playing || s.game.active then 1 else 4 end
     if s.game.active
@@ -149,9 +149,9 @@ fn draw_camera (s:Workspace) effects(io,trap)
     lens = v.lens
     if s.game.active
       v.lens = 0
-    elif lens && s.playing
-      v.camera.move = 1
-      v.camera.smooth = 1
+    elif lens && (s.playing || s.follow_keys)
+      v.camera.move = workspace_move s
+      v.camera.smooth = !doc.editing
       v.grid = 0
     end
     rendered = viewport_render v doc width height yaw pitch zoom
@@ -174,7 +174,8 @@ fn draw_camera (s:Workspace) effects(io,trap)
   workspace_box s ACT_VIEW s.left s.top (s.right-s.left) (s.bottom-s.top)
   pill s (s.left+12) (s.top+12) 98 24 DEEP
   pill s (s.left+20) (s.top+21) 6 6 MINT
-  note s (s.left+33) (s.top+17) "Perspective"
+  note s (s.left+33) (s.top+17) (if s.follow_keys then "Camera Keys" else "Perspective" end)
+  if h.width <= 838; workspace_box s ACT_LENS (s.left+12) (s.top+12) 98 24; end
   if s.right-s.left > 410
     mode:str = if s.tool == 0 then "Select" elif s.tool == 1 then "Move" elif s.tool == 2 then "Rotate" else "Scale" end
     pill s (s.left+117) (s.top+12) 64 24 DEEP
@@ -195,10 +196,10 @@ fn draw_camera (s:Workspace) effects(io,trap)
     // The basis matches the viewport camera. Dragging orbits the axis marker too.
     ox = s.right-47
     oy = s.bottom-45
-    cy = game_cos s.yaw
-    sy = game_sin s.yaw
-    cp = game_cos s.pitch
-    sp = game_sin s.pitch
+    cy = game_cos (workspace_pose s 0)
+    sy = game_sin (workspace_pose s 0)
+    cp = game_cos (workspace_pose s 1)
+    sp = game_sin (workspace_pose s 1)
     for i in 0..3
       dx = if i == 0 then cy elif i == 1 then 0 else -sy end
       dy = if i == 0 then -(sy*sp >> 10) elif i == 1 then -cp else -(cy*sp >> 10) end

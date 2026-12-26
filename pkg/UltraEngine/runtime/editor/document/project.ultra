@@ -1,11 +1,14 @@
 use UltraEngine/runtime/editor/document/model
 
-// .uestudio v1, little-endian i32 words. A fixed header precedes sorted
+// .uestudio, little-endian i32 words. A fixed header precedes sorted
 // occupied slots, each with a fixed descriptor and sparse keyed rows.
 // Unanimated objects have one static row with a frame code of zero.
+// Version 2 appends a count and that many packed camera keys. Keep
+// writing the original v1 layout whenever no camera keys are present.
 const STUDIO_MAGIC = 0x44534555
 const STUDIO_HEADER = 13
 const STUDIO_OBJECT = 12
+const STUDIO_V1_BYTES = 4*(STUDIO_HEADER+STUDIO_SLOTS*(STUDIO_OBJECT+STUDIO_FRAMES*STUDIO_ROW))
 
 fn _doc_label (dst:ptr u8, text:str) effects(write)
   if text == 0 || !text.len || text.len > 31; return 0; end
@@ -38,6 +41,17 @@ fn doc_valid_object (o:StudioObject) effects(read)
 fn doc_angle (v) effects(pure)
   if v < -32768 || v > 32767; return v & 4095; end
   return v
+
+fn _doc_valid_camera (p:ptr i32, at, count) effects(read)
+  if count < 1 || count > STUDIO_FRAMES; return 0; end
+  prev = -1
+  for i in 0..count
+    if p[at] <= prev; return 0; end
+    if !(doc_valid_camera_key p[at] p[at+1] p[at+2] p[at+3] p[at+4] p[at+5] p[at+6] p[at+7]); return 0; end
+    prev = p[at]
+    at += STUDIO_CAMERA_ROW
+  end
+  return 1
 
 fn _doc_encode (d:StudioDocument, data:ptr u8) effects(write)
   p = ptr_cast(i32, data)
@@ -80,6 +94,14 @@ fn _doc_encode (d:StudioDocument, data:ptr u8) effects(write)
     end
   end
   if count != d.count; return 0; end
+  if d.camera_count
+    if !(_doc_valid_camera d.camera 0 d.camera_count); return 0; end
+    p[1] = 2
+    p[at] = d.camera_count
+    rows = d.camera_count*STUDIO_CAMERA_ROW
+    mem_copy (data+(at+1)*4) d.camera (rows*4)
+    at += 1+rows
+  end
   return at*4
 
 fn document_save (d:StudioDocument) effects(write)
@@ -92,7 +114,7 @@ fn _doc_valid_file (data:ptr u8, length) effects(read)
   if length < STUDIO_HEADER*4 || (length & 3) != 0; return 0; end
   words = length >> 2
   p = ptr_cast(i32, data)
-  if p[0] != STUDIO_MAGIC || p[1] != 1 || p[2] < 0 || p[2] > STUDIO_SLOTS; return 0; end
+  if p[0] != STUDIO_MAGIC || (p[1] != 1 && p[1] != 2) || p[2] < 0 || p[2] > STUDIO_SLOTS; return 0; end
   if p[3] < 0 || p[3] >= STUDIO_FRAMES || !(_doc_valid_label data 20); return 0; end
   selected = p[4] == -1
   last = -1
@@ -123,7 +145,10 @@ fn _doc_valid_file (data:ptr u8, length) effects(read)
       at += STUDIO_ROW
     end
   end
-  return selected && at == words
+  if !selected; return 0; end
+  if p[1] == 1; return at == words; end
+  if at >= words || words != at+1+p[at]*STUDIO_CAMERA_ROW; return 0; end
+  return _doc_valid_camera p (at+1) p[at]
 
 fn _doc_restore (d:StudioDocument, data:ptr u8) effects(write,trap)
   p = ptr_cast(i32, data)
@@ -159,6 +184,11 @@ fn _doc_restore (d:StudioDocument, data:ptr u8) effects(write,trap)
       doc_sample o d.frame
     end
   end
+  d.camera_count = 0
+  if p[1] == 2
+    d.camera_count = p[at]
+    mem_copy d.camera (data+(at+1)*4) (d.camera_count*STUDIO_CAMERA_ROW*4)
+  end
   return 1
 
 fn doc_fresh (d:StudioDocument) effects(write)
@@ -171,10 +201,9 @@ fn doc_fresh (d:StudioDocument) effects(write)
 fn document_load (d:StudioDocument, length) effects(write,trap)
   if d == 0 || d.editing || length > d.capacity || !(_doc_valid_file d.data length); return 0; end
   _doc_restore d d.data
-  // Earlier Atlas files stored the Globe as a sphere. Upgrade that exact
-  // pair of labels only at load time. Future saves keep the explicit kind
-  // even if either label changes, and undo never reinterprets a label.
-  if d.name == "Atlas"
+  // Only legacy v1 Atlas files used a sphere as the Globe placeholder.
+  // Version 2 always has explicit kinds, even for these exact labels.
+  if !d.camera_count && d.name == "Atlas"
     for i in 0..STUDIO_SLOTS
       o = document_object d i
       if o != 0 && o.kind == STUDIO_SPHERE && o.name == "Globe"
@@ -197,6 +226,7 @@ fn document_new (d:StudioDocument) effects(write)
     o.kind = 0
   end
   d.count = 0
+  d.camera_count = 0
   d.selected = -1
   d.frame = 0
   d.name = "Untitled"
@@ -205,7 +235,8 @@ fn document_new (d:StudioDocument) effects(write)
 fn document_create () -> StudioDocument effects(alloc)
   d = alloc StudioDocument
   d.label = ptr_cast(u8, buf_alloc 32)
-  d.capacity = 4*(STUDIO_HEADER+STUDIO_SLOTS*(STUDIO_OBJECT+STUDIO_FRAMES*STUDIO_ROW))
+  d.camera = ptr_cast(i32, buf_alloc (4*STUDIO_FRAMES*STUDIO_CAMERA_ROW))
+  d.capacity = STUDIO_V1_BYTES+4*(1+STUDIO_FRAMES*STUDIO_CAMERA_ROW)
   d.data = ptr_cast(u8, buf_alloc d.capacity)
   d.work = ptr_cast(u8, buf_alloc d.capacity)
   d.slots = vec_new STUDIO_SLOTS

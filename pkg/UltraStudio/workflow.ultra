@@ -135,6 +135,58 @@ test studio_search_presets_and_camera
   studio_close h
 end
 
+test studio_camera_keys_and_free_orbit
+  // Exercise the real shot parameters and selection path without Metal.
+  h = alloc StudioHost
+  h.width = 1200
+  h.height = 800
+  h.scale = 1
+  v = alloc StudioViewport
+  v.camera = shot_camera
+  v.params = ptr_cast(i32, buf_alloc (SHOT_WORDS*4))
+  s = workspace_create h v
+  d = s.doc
+  assert_eq (workspace_camera s CAMERA_KEYS) 0
+  assert document_camera_key d 0 (-90) 100 480 100 0 (-1) TRACK_LINEAR
+  assert document_camera_key d 10 30 120 360 110 0 (-1) TRACK_HOLD
+  rev = d.revision
+  workspace_loaded s ACT_OPEN
+  assert_eq (workspace_move s) 1
+  assert workspace_seek s 5
+  v.camera.move = workspace_move s
+  v.camera.lens = v.lens
+  assert_eq (shot_write v.camera d 1 1 v.params SHOT_WORDS) 1
+  v.width = 1
+  v.height = 1
+  v.ids = ptr_cast(i32,buf_alloc 4)
+  v.ids[0] = 1
+  workspace_box s ACT_VIEW s.left s.top 1 1
+  _mouse s UI_EVT_MOUSE_DOWN s.left s.top
+  _mouse s UI_EVT_MOUSE_UP s.left s.top
+  assert_eq d.selected 1
+  assert_eq s.follow_keys 1
+  _mouse s UI_EVT_MOUSE_DOWN s.left s.top
+  _mouse s UI_EVT_MOUSE_DRAG (s.left+5) s.top
+  _mouse s UI_EVT_MOUSE_UP (s.left+5) s.top
+  assert_eq (workspace_move s) 0
+  assert_eq s.yaw ((-50)&4095)
+  assert_eq s.pitch 110
+  assert_eq s.distance 420
+  assert_eq s.aim 105
+  for lens in 1..3
+    assert workspace_action s ACT_LENS
+    assert_eq v.lens lens
+    assert_eq (workspace_move s) 2
+  end
+  assert workspace_action s ACT_LENS
+  assert_eq (workspace_move s) 1
+  assert workspace_action s ACT_LENS
+  assert_eq (workspace_move s) 0
+  assert_eq d.revision rev
+  assert workspace_replace s ACT_NEW
+  assert_eq (workspace_camera s CAMERA_KEYS) 0
+end
+
 test studio_exposure_controls_and_repeatable_seeks
   h = studio_host 1340 820 1
   v = viewport_create

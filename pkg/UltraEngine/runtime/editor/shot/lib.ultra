@@ -1,5 +1,4 @@
-use UltraEngine/runtime/editor/document
-use UltraEngine/render/optics
+use ./path
 
 // The engine emits a bounded array of camera and object snapshots.
 // A still and the editor use one snapshot. A movie integrates up to
@@ -103,14 +102,20 @@ fn shot_write (c:ShotCamera, d:StudioDocument, width, height, output:ptr i32, ca
     p[0] = width
     p[1] = height
     p[3] = d.selected
-    shot_camera_pose c p t
     p[8] = c.grid
     p[9] = c.quality
     p[10] = c.lens
     p[11] = t
     p[12] = slices
-    p[13] = c.aperture
-    p[14] = c.focus
+    if c.move == 1 && c.lens && d.camera_count
+      if !(shot_path d p (d.frame*256+c.subframe) t); return 0; end
+      if c.aperture >= 0; p[13] = c.aperture; end
+      if c.focus; p[14] = c.focus; end
+    else
+      shot_camera_pose c p t
+      p[13] = c.aperture
+      p[14] = c.focus
+    end
     p[15] = 0
     count = 0
     for id in 0..STUDIO_SLOTS
@@ -185,4 +190,82 @@ test shot_rate_samples_the_authored_clock
   c.subframe = 0
   c.fps = 25
   assert_eq (shot_write c d 640 360 p n) 0
+end
+
+test shot_authored_dolly_lens_and_manual_override
+  d = document_create
+  assert document_camera_key d 10 (-1024) 10 300 80 270 1250 TRACK_LINEAR
+  assert document_camera_key d 20 3072 60 200 120 180 2250 TRACK_EASE
+  assert document_camera_key d 30 5120 100 150 130 0 (-1) TRACK_HOLD
+  c = shot_camera
+  c.lens = 1
+  c.move = 1
+  c.quality = 8
+  p = ptr_cast(i32,buf_alloc (SHOT_WORDS*4))
+  assert shot_write c d 320 180 p SHOT_WORDS
+  assert_eq p[4] (-1024*OPTIC_UNIT)
+  assert document_seek d 15
+  assert shot_write c d 320 180 p SHOT_WORDS
+  assert_eq p[4] (1024*OPTIC_UNIT)
+  assert_eq p[5] (35*OPTIC_UNIT)
+  assert_eq p[6] (250*OPTIC_UNIT)
+  assert_eq p[7] (100*OPTIC_UNIT)
+  assert_eq p[13] 1750
+  assert_eq p[14] 225
+  c.subframe = 128
+  assert shot_write c d 320 180 p SHOT_WORDS
+  assert_eq (p[6] >> 12) 245
+  assert document_seek d 22
+  assert shot_write c d 320 180 p SHOT_WORDS
+  assert_eq p[4] (3392*OPTIC_UNIT)
+  assert_eq p[13] 2250
+  assert_eq p[14] 180
+  assert document_seek d 239
+  assert shot_write c d 320 180 p SHOT_WORDS
+  assert_eq p[4] (5120*OPTIC_UNIT)
+  assert_eq p[13] (-1)
+  assert_eq p[14] 0
+  c.focus = 144
+  c.aperture = 0
+  assert document_seek d 15
+  assert shot_write c d 320 180 p SHOT_WORDS
+  assert_eq p[13] 0
+  assert_eq p[14] 144
+  c.move = 2
+  assert shot_write c d 320 180 p SHOT_WORDS
+  assert_eq p[4] (-471*OPTIC_UNIT+(15*256+128)*48)
+  c.move = 0
+  c.yaw = 13
+  assert shot_write c d 320 180 p SHOT_WORDS
+  assert_eq p[4] (13*OPTIC_UNIT)
+  assert_eq p[6] (490*OPTIC_UNIT)
+  assert_eq d.frame 15
+end
+
+test shot_cut_excludes_the_other_camera_from_all_shutter_slices
+  d = document_create
+  assert document_camera_key d 0 0 50 600 90 0 (-1) TRACK_HOLD
+  assert document_camera_key d 10 2048 248 300 100 280 1100 TRACK_LINEAR
+  assert document_camera_key d 20 3072 420 240 110 228 1350 TRACK_HOLD
+  c = shot_camera
+  c.move = 1
+  c.lens = 1
+  c.shutter = 360
+  n = SHOT_WORDS*OPTIC_SLICES
+  p = ptr_cast(i32,buf_alloc (n*4))
+  assert document_seek d 9
+  c.subframe = 255
+  assert_eq (shot_write c d 3840 2160 p n) OPTIC_SLICES
+  for i in 0..OPTIC_SLICES
+    assert_eq p[i*SHOT_WORDS+4] 0
+    assert_eq p[i*SHOT_WORDS+13] (-1)
+  end
+  c.subframe = 0
+  assert document_seek d 10
+  assert_eq (shot_write c d 3840 2160 p n) OPTIC_SLICES
+  for i in 0..OPTIC_SLICES
+    assert (p[i*SHOT_WORDS+4] >= 2048*OPTIC_UNIT)
+    assert (p[i*SHOT_WORDS+14] > 270)
+  end
+  assert (p[15*SHOT_WORDS+4] > p[4])
 end

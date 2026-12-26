@@ -52,4 +52,6 @@ Choose **Globe** in the Meshes shelf for a planet surface. **Sphere** stays a pl
 
 [Version 1](project.ultra) stores little-endian 32-bit words with a UESD header, sorted slot records, bounded names and sparse animation rows. A static object has one row with frame code zero. Animation rows use one-based frame codes. Each document reserves about 13 MiB up front for the maximum project and undo history. No allocation is required during editing or play.
 
+[Version 2](camera.ultra) appends a count and 1–240 sorted [camera keys](../shot/), each eight signed 32-bit words with a zero-based frame. A document without camera keys saves as version 1. Earlier readers require version 1.
+
 The [executable tests](lib.ultra) cover full capacity, rejected files, undo rollover, animation at the loop seam and a complete Circuit playthrough.

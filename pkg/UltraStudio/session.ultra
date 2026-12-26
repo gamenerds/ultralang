@@ -60,6 +60,7 @@ const ACT_CHANNEL = 300
 const ACT_COLOR = 400
 const ACT_TRACK = 500
 const ACT_PRESET = 600
+const CAMERA_KEYS = 3
 
 // Each drawn control publishes one hit rectangle in the same coordinate
 // system. Later entries sit in front, including the unsaved-changes sheet.
@@ -72,6 +73,8 @@ struct Workspace
   yaw: i64
   pitch: i64
   distance: i64
+  aim: i64
+  follow_keys: i64
   left: i64
   right: i64
   bottom: i64
@@ -124,14 +127,49 @@ struct Workspace
   error: i64
 end
 
+// Keys use the cinema lens. Explicit Dolly and Macro choices bypass
+// the authored path without changing the scene or its undo history.
+fn workspace_camera (s:Workspace, mode) effects(write)
+  if s.view == 0 || mode < 0 || mode > CAMERA_KEYS; return 0; end
+  if mode == CAMERA_KEYS && !s.doc.camera_count; return 0; end
+  s.follow_keys = mode == CAMERA_KEYS
+  s.view.lens = if s.follow_keys then 1 else mode end
+  s.render = 1
+  s.redraw = 1
+  return 1
+
+fn workspace_move (s:Workspace) effects(read)
+  if s.view == 0 || !s.view.lens; return 0; end
+  return if s.follow_keys then 1 else 2 end
+
+// The viewport has already evaluated the keys at this frame. Tool drags
+// and the inspector should use the camera that produced the pick buffer.
+fn workspace_pose (s:Workspace, field) effects(read)
+  if field < 0 || field > 3; return 0; end
+  if s.follow_keys && s.view.width && s.view.params != 0
+    return (s.view.params[4+field]+(OPTIC_UNIT >> 1)) >> 12
+  end
+  return if !field then s.yaw elif field == 1 then s.pitch elif field == 2 then s.distance else s.aim end
+
+fn workspace_orbit (s:Workspace) effects(write)
+  if !s.follow_keys; return 0; end
+  s.yaw = workspace_pose s 0
+  s.pitch = workspace_pose s 1
+  s.distance = workspace_pose s 2
+  s.aim = workspace_pose s 3
+  s.playing = 0
+  return workspace_camera s 0
+
 fn workspace_reset (s:Workspace) effects(write)
   s.yaw = -340
   s.pitch = 230
   s.distance = 490
+  s.aim = 100
   if s.mode == 2
     s.yaw = 0
     s.pitch = 880
     s.distance = 565
+    s.aim = 20
   end
   s.render = 1
   s.redraw = 1

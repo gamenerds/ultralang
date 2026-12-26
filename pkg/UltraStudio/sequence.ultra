@@ -143,6 +143,12 @@ fn _sequence_ruler (s:Workspace, y, end_y, rows_y, head) effects(io)
       slab s x rows_y 1 (end_y-rows_y) (if full then RULE else 0x23262c end)
     end
   end
+  if s.follow_keys
+    for i in 0..s.doc.camera_count
+      frame = s.doc.camera[i*STUDIO_CAMERA_ROW]
+      diamond s (workspace_time_x s frame) (rows_y-5) 3 MINT
+    end
+  end
   return 1
 
 fn _track_range (s:Workspace, id, o:StudioObject, y, h, ink) effects(write)

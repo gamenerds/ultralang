@@ -135,14 +135,14 @@ fn _role_rows (s:Workspace, o:StudioObject, y) effects(io,trap)
   return y+25
 
 fn _camera_rows (s:Workspace, y) effects(io,trap)
-  y = _property_group s y "Viewport camera" "Perspective"
+  y = _property_group s y "Viewport camera" (if s.follow_keys then "Camera Keys" else "Perspective" end)
   x = s.right+10
   w = s.host.width-x-10
   for i in 0..3
     left = x+i*(w+2)/3
     width = x+(i+1)*(w+2)/3-left-2
     title:str = if !i then "Yaw" elif i == 1 then "Pitch" else "Zoom" end
-    value = if !i then s.yaw elif i == 1 then s.pitch else s.distance end
+    value = workspace_pose s i
     _property_value s (ACT_CAMERA+i) left y width title QUIET value (i < 2)
   end
   return y+25

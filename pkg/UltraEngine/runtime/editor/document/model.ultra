@@ -15,6 +15,7 @@ const STUDIO_FRAMES = 240
 const STUDIO_FPS = 30
 const STUDIO_HISTORY = 32
 const STUDIO_ROW = 12
+const STUDIO_CAMERA_ROW = 8
 
 struct StudioObject
   kind: i64
@@ -60,7 +61,17 @@ struct StudioDocument
   history: vec
   work: ptr u8
   sequence: i64
+  camera: ptr i32
+  camera_count: i64
 end
+
+// Camera rows are packed in increasing frame order, one row per keyed
+// frame. Zero focus and negative-one aperture request automatic settings.
+fn doc_valid_camera_key (frame, yaw, pitch, distance, aim, focus, aperture, curve) effects(pure)
+  if frame < 0 || frame >= STUDIO_FRAMES || yaw < -32768 || yaw > 32767; return 0; end
+  if pitch < -1000 || pitch > 1000 || distance < 1 || distance > 50000; return 0; end
+  if aim < -50000 || aim > 50000 || focus < 0 || focus > 50000; return 0; end
+  return aperture >= -1 && aperture <= 32000 && curve >= 0 && curve <= 2
 
 fn document_role_name (role) -> str effects(read)
   if role == STUDIO_SCENERY; return "Scenery"; end

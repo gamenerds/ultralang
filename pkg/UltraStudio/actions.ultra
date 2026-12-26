@@ -197,6 +197,7 @@ fn workspace_action (s:Workspace, action) effects(io,state,trap)
     end
     return 0
   elif a == ACT_RESET
+    if s.follow_keys; workspace_camera s 0; end
     return workspace_reset s
   elif a == ACT_EXPAND
     s.expanded = !s.expanded
@@ -226,7 +227,9 @@ fn workspace_action (s:Workspace, action) effects(io,state,trap)
     angle = s.view.shutter
     s.view.shutter = if angle == 180 then 90 elif angle == 90 then 0 elif !angle then 360 else 180 end
   elif a == ACT_LENS && s.view != 0
-    s.view.lens = (s.view.lens+1)%3
+    next = s.view.lens+1
+    if s.follow_keys || (next == CAMERA_KEYS && !d.camera_count); next = 0; end
+    return workspace_camera s next
   elif a == ACT_GRID
     s.grid = !s.grid
   elif a >= ACT_TOOL && a < ACT_TOOL+4

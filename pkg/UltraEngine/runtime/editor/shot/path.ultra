@@ -1,0 +1,47 @@
+use UltraEngine/runtime/editor/document
+use UltraEngine/animation/tracks/scalar
+use UltraEngine/render/optics
+
+// Find the last key at or before the exposure time, with endpoint holds.
+// Camera angles are unwrapped. An author can specify a full revolution.
+fn _shot_interval (d:StudioDocument, time) effects(read)
+  lo = 0
+  hi = d.camera_count
+  while hi-lo > 1
+    mid = (lo+hi) >> 1
+    if d.camera[mid*STUDIO_CAMERA_ROW]*256 > time; hi = mid; else; lo = mid; end
+  end
+  return lo*STUDIO_CAMERA_ROW
+
+fn _shot_mix (a, b, u) effects(pure)
+  return a+(((b-a)*u+32768) >> 16)
+
+// Integrate camera motion per shutter slice. A hold into the next key is
+// an instantaneous cut. No sample can see across that cut. Discrete changes
+// between a default and an explicit lens setting use the center clock.
+fn shot_path (d:StudioDocument, p:ptr i32, center, time) effects(write)
+  if d == 0 || p == 0 || d.camera_count < 1 || d.camera_count > STUDIO_FRAMES; return 0; end
+  keys = d.camera
+  base = _shot_interval d center
+  left = _shot_interval d time
+  if left != base && keys[(min left base)+7] == TRACK_HOLD
+    left = base
+    time = center
+  end
+  right = left
+  u = 0
+  if left+STUDIO_CAMERA_ROW < d.camera_count*STUDIO_CAMERA_ROW && time > keys[left]*256 && keys[left+7] != TRACK_HOLD
+    right += STUDIO_CAMERA_ROW
+    n = (time-keys[left]*256)*256
+    span = keys[right]-keys[left]
+    u = i64_from_f64 ((f64_from_i64 n)/(f64_from_i64 span))
+    if keys[left+7] == TRACK_EASE; u = (u*u*(196608-2*u)) >> 32; end
+  end
+  for j in 1..5
+    p[3+j] = _shot_mix (keys[left+j]*OPTIC_UNIT) (keys[right+j]*OPTIC_UNIT) u
+  end
+  focus = keys[left+5]
+  aperture = keys[left+6]
+  p[14] = if focus && keys[right+5] then _shot_mix focus keys[right+5] u else keys[base+5] end
+  p[13] = if aperture >= 0 && keys[right+6] >= 0 then _shot_mix aperture keys[right+6] u else keys[base+6] end
+  return 1

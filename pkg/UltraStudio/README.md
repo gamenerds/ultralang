@@ -50,6 +50,8 @@ Each cue starts with `kind start duration fadeIn fadeOut` in zero-based frame ti
 
 ## Set up a shot
 
+A scene with [camera keys](../UltraEngine/runtime/editor/shot/) opens in **Camera Keys**. Scrub the timeline to see the shot. For command-line rendering select `--camera-keys` after `--open FILE` to require an authored track. Use `--manual`, `--dolly` or `--macro` to override the view. A film follows the embedded keys automatically.
+
 Use **Camera** to switch between your own framing, **Dolly** and **Macro**. Press Space to preview a move. The paused editor keeps your working view so you can still select and move objects. Choose **Globe** in the Meshes shelf to paint a planet, or **Sphere** for a plain surface.
 
 The scene toolbar shows three more controls in windows wider than 1130 points.

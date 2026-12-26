@@ -36,4 +36,4 @@ mkdir cut
 | `pulses` | 3 | Automatic presses, 0–3. |
 | `delay` | 10 | Automatic reaction time in frames, 0–35. |
 
-[Scene rules](scene.ultra) and [the performance recorder](../../pkg/UltraEngine/runtime/program/) run in portable Ultra. [The director](main.ultra) uses the native Metal host to play and render. The 192-frame shot and 48-frame end card run at 30 fps. The film is silent.
+[Scene rules](scene.ultra) and [the performance recorder](../../pkg/UltraEngine/runtime/program/) run in portable Ultra. [The director](main.ultra) uses the native Metal host to play and render. Six [camera keys](../../pkg/UltraEngine/runtime/editor/shot/) direct a push into the core, a reverse angle at frame 69 and a pullback from frame 119. The 192-frame shot and 48-frame end card run at 30 fps. The film is silent.

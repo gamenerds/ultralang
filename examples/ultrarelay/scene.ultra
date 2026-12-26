@@ -66,6 +66,14 @@ fn _housing () -> StudioDocument effects(alloc,trap)
     core.roll = (game_sin (i*512))*170 >> 10
     doc_key core (i*10)
   end
+  // Push into the first pulse, cut to the far side and rise with the
+  // second ring. The third beat pulls out to reveal the whole mechanism.
+  if !(document_camera_key d 0 (-840) 270 372 92 350 2900 TRACK_EASE); return 0; end
+  if !(document_camera_key d 51 (-116) 82 238 106 230 1940 TRACK_HOLD); return 0; end
+  if !(document_camera_key d 69 1960 (-47) 317 102 304 1900 TRACK_EASE); return 0; end
+  if !(document_camera_key d 115 1330 333 265 117 253 2400 TRACK_HOLD); return 0; end
+  if !(document_camera_key d 119 270 172 229 107 222 1510 TRACK_EASE); return 0; end
+  if !(document_camera_key d 188 1735 102 462 93 445 2350 TRACK_HOLD); return 0; end
   d.selected = 0
   if !(document_commit d); return 0; end
   return d

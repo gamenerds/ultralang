@@ -1,13 +1,13 @@
 use ./session
 
-fn _opened (s:Workspace, a) effects(write)
+fn workspace_loaded (s:Workspace, a) effects(write)
   d = s.doc
   if s.game.active; play_stop s.game; end
   s.arrows = 0
   s.held = 0
   s.playing = 0
   s.saved = d.revision
-  if s.view != 0; s.view.lens = 0; end
+  workspace_camera s (if d.camera_count then CAMERA_KEYS else 0 end)
   s.scroll = 0
   bytes_clear s.query
   s.filter = 0
@@ -37,7 +37,7 @@ fn workspace_open (s:Workspace, path:str) effects(io,trap)
     return 0
   end
   s.path = path
-  _opened s ACT_OPEN
+  workspace_loaded s ACT_OPEN
   workspace_notice s "Project opened."
   return 1
 
@@ -64,11 +64,11 @@ fn workspace_shot (s:Workspace, width, height) effects(io)
   picked = d.selected
   d.selected = -1
   v.grid = 0
-  v.target_y = if s.mode == 2 then 20 else 100 end
+  v.target_y = s.aim
   // Stills always use the cinema sampler. Draft movies take a single
   // center-time sample at the requested output resolution.
   v.quality = if s.draft && v.movie then 1 else 8 end
-  v.camera.move = v.lens != 0
+  v.camera.move = workspace_move s
   v.camera.smooth = v.lens != 0
   ok = viewport_render v d width height s.yaw s.pitch s.distance
   v.camera.move = 0
@@ -107,7 +107,7 @@ fn workspace_replace (s:Workspace, a) effects(io,trap)
   else
     return 0
   end
-  return _opened s a
+  return workspace_loaded s a
 
 fn workspace_finish (s:Workspace, accept) effects(io,trap)
   if !s.focus; return 1; end

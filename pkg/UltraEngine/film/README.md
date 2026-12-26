@@ -56,6 +56,6 @@ Import `UltraEngine/film` alone to build, test or serialize on the CPU. `UltraSt
 | `film_fade s attack release` | Fade the most recently added cue. Both durations must fit. |
 | `film_seconds n` and `film_beat bpm index` | Convert whole seconds or an absolute beat position to an edit frame. Out-of-range results return −1. |
 
-Picture advances time. Sound and lettering can overlap and cross cuts. Frame zero is the start and the end is exclusive. The clock is 30 fps, including trims of 60 fps footage. An edit holds at most 5,400 frames and 256 cues. A scene holds 32 objects and 240 keyed frames. The scene camera follows Studio’s dolly preset.
+Picture advances time. Sound and lettering can overlap and cross cuts. Frame zero is the start and the end is exclusive. The clock is 30 fps, including trims of 60 fps footage. An edit holds at most 5,400 frames and 256 cues. A scene holds 32 objects and 240 keyed frames. [Camera keys](../runtime/editor/shot/) on the scene control the orbit, height, distance, focus, aperture and cuts. Scenes without keys follow Studio’s dolly preset.
 
 Built-in pictures are `#black`, `#field`, `#orbit` and `#grid`. Text styles are `FILM_REGULAR`, `FILM_BOLD`, `FILM_MONO`, `FILM_TERMINAL`, `FILM_PARTICLES` and `FILM_LABEL`. Particle and terminal titles accept printable ASCII. For a custom 3D source, use [the document primitives](../runtime/editor/document/) and key the poses before inserting the scene.

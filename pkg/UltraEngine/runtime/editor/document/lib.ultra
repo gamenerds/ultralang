@@ -1,3 +1,4 @@
+use UltraEngine/runtime/editor/document/camera
 use UltraEngine/runtime/editor/document/meridian
 use UltraEngine/runtime/editor/document/motion
 use UltraEngine/runtime/editor/document/play
@@ -218,8 +219,8 @@ test document_full_track_capacity
   assert_eq (document_commit d) 1
   assert_eq (document_add d STUDIO_BOX) (-1)
   assert_eq (document_duplicate d 0) (-1)
-  assert_eq (document_save d) d.capacity
-  assert_eq (document_load d d.capacity) 1
+  assert_eq (document_save d) STUDIO_V1_BYTES
+  assert_eq (document_load d STUDIO_V1_BYTES) 1
   document_seek d 239
   last = document_object d 31
   assert_eq last.x 3339
