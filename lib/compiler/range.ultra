@@ -5101,7 +5101,7 @@ fn __ur_version_loops_fn (u:UltraEnv, fid, effects:vec, res:UltraRangeResult) ef
         hs = l_arg_s[0]; hi_i = l_arg_i[0]
         is_s = l_arg_s[1]
         hk = if ja == 4 || ja == 5 || ja == 204 || ja == 206 then 1 else 2 end
-        already_proven = if ja >= 204 then 1 else 0 end
+        already_proven = if (ja >= 204 && ja <= 207) || ja >= 238 then 1 else 0 end // 234..237 still check
         hs_is_res = 0
         for rk in 0..cur_nres
           if lp_res_s[rb + rk] == hs
