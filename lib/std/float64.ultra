@@ -1287,6 +1287,26 @@ test f64_transcendentals
   assert_eq (f64_cmp diff eps) -1
 end
 
+// Keep source compatibility for callers of the earlier single-argument
+// kernels. Public paths also handle unreduced and non-finite inputs.
+fn f64_sin_core (r) -> i64 effects(pure)
+  return f64_sin r
+
+fn f64_cos_core (r) -> i64 effects(pure)
+  return f64_cos r
+
+fn f64_sincos (x, want_cos) -> i64 effects(pure)
+  return if want_cos then f64_cos x else f64_sin x end
+
+test f64_compatibility_entry_points
+  x = 0xbfe0000000000000
+  assert_eq (f64_sin_core x) (f64_sin x)
+  assert_eq (f64_cos_core x) (f64_cos x)
+  assert_eq (f64_sincos x 0) (f64_sin x)
+  assert_eq (f64_sincos x (-1)) (f64_cos x)
+  assert_eq (f64_sincos 0x8000000000000000 0) 0x8000000000000000
+end
+
 // Is the f64 at most one step away from the correctly rounded value?
 fn _f64_near (got, want) -> i64 effects(pure)
   d = got - want
